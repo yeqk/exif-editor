@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -46,8 +47,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -110,6 +109,13 @@ import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+
+private val screenContentPadding = PaddingValues(
+    start = 16.dp,
+    top = 16.dp,
+    end = 16.dp,
+    bottom = 120.dp,
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -228,22 +234,6 @@ fun EXIFEditorApp(
                     ),
                 )
             },
-            bottomBar = {
-                NavigationBar {
-                    NavigationBarItem(
-                        selected = currentTab == AppTab.INSPECT,
-                        onClick = { currentTab = AppTab.INSPECT },
-                        icon = { Icon(Icons.Outlined.Image, contentDescription = null) },
-                        label = { Text(AppTab.INSPECT.label) },
-                    )
-                    NavigationBarItem(
-                        selected = currentTab == AppTab.TOOLS,
-                        onClick = { currentTab = AppTab.TOOLS },
-                        icon = { Icon(Icons.Outlined.Build, contentDescription = null) },
-                        label = { Text(AppTab.TOOLS.label) },
-                    )
-                }
-            },
         ) { innerPadding ->
             when (currentTab) {
                 AppTab.INSPECT -> InspectEditScreen(
@@ -266,6 +256,12 @@ fun EXIFEditorApp(
                 )
             }
         }
+
+        FloatingBottomBar(
+            currentTab = currentTab,
+            onSelectTab = { currentTab = it },
+            modifier = Modifier.align(Alignment.BottomCenter),
+        )
     }
 
     if (showAboutDialog) {
@@ -323,6 +319,101 @@ fun EXIFEditorApp(
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun FloatingBottomBar(
+    currentTab: AppTab,
+    onSelectTab: (AppTab) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(0.9f),
+            shape = RoundedCornerShape(30.dp),
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+            tonalElevation = 6.dp,
+            shadowElevation = 10.dp,
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                BottomBarOption(
+                    modifier = Modifier.weight(1f),
+                    selected = currentTab == AppTab.INSPECT,
+                    onClick = { onSelectTab(AppTab.INSPECT) },
+                    icon = Icons.Outlined.Image,
+                    label = AppTab.INSPECT.label,
+                )
+                BottomBarOption(
+                    modifier = Modifier.weight(1f),
+                    selected = currentTab == AppTab.TOOLS,
+                    onClick = { onSelectTab(AppTab.TOOLS) },
+                    icon = Icons.Outlined.Build,
+                    label = AppTab.TOOLS.label,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BottomBarOption(
+    selected: Boolean,
+    onClick: () -> Unit,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier
+            .clip(RoundedCornerShape(30.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(30.dp),
+        color = if (selected) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.65f)
+        },
+        tonalElevation = if (selected) 2.dp else 0.dp,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (selected) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
+            Text(
+                text = label,
+                modifier = Modifier.padding(start = 10.dp),
+                style = MaterialTheme.typography.labelLarge,
+                color = if (selected) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
+        }
     }
 }
 
@@ -447,7 +538,7 @@ private fun LoadedInspectScreen(
 ) {
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = screenContentPadding,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
@@ -1233,7 +1324,7 @@ private fun ToolsHubScreen(
 ) {
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = screenContentPadding,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
@@ -1311,7 +1402,7 @@ private fun DateSyncToolScreen(
 ) {
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = screenContentPadding,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
