@@ -14,6 +14,16 @@ import io.github.yeqk.exifeditor.domain.model.WriteResult
 import io.github.yeqk.exifeditor.domain.model.differsFrom
 import kotlinx.coroutines.launch
 
+enum class PendingDiscardActionType {
+    OPEN_FILE,
+    EXIT_EDIT_MODE,
+}
+
+data class PendingDiscardAction(
+    val type: PendingDiscardActionType,
+    val targetUri: Uri? = null,
+)
+
 sealed interface InspectEditUiState {
     data object Empty : InspectEditUiState
     data object Loading : InspectEditUiState
@@ -22,12 +32,19 @@ sealed interface InspectEditUiState {
         val result: MetadataReadResult,
         val originalDraft: EditableMetadataDraft,
         val draft: EditableMetadataDraft,
+        val isEditMode: Boolean = false,
         val isSaving: Boolean = false,
-        val pendingTargetUri: Uri? = null,
-        val showDiscardDialog: Boolean = false,
+        val pendingDiscardAction: PendingDiscardAction? = null,
     ) : InspectEditUiState {
         val hasUnsavedChanges: Boolean get() = draft.differsFrom(originalDraft)
         val canSave: Boolean get() = result.isEditable && draft.isValid() && hasUnsavedChanges && !isSaving
+        val showDiscardDialog: Boolean get() = pendingDiscardAction != null
+        val discardDialogMessage: String
+            get() = when (pendingDiscardAction?.type) {
+                PendingDiscardActionType.OPEN_FILE -> "Opening another file will discard your current metadata edits."
+                PendingDiscardActionType.EXIT_EDIT_MODE -> "Leaving edit mode will discard your current metadata edits."
+                null -> ""
+            }
     }
 }
 
@@ -43,22 +60,61 @@ class InspectEditViewModel(
 
     fun openTarget(uri: Uri) {
         val loaded = uiState as? InspectEditUiState.Loaded
-        if (loaded != null && loaded.hasUnsavedChanges) {
-            uiState = loaded.copy(pendingTargetUri = uri, showDiscardDialog = true)
+        if (loaded != null && loaded.isEditMode && loaded.hasUnsavedChanges) {
+            uiState = loaded.copy(
+                pendingDiscardAction = PendingDiscardAction(
+                    type = PendingDiscardActionType.OPEN_FILE,
+                    targetUri = uri,
+                ),
+            )
             return
         }
         loadTarget(uri)
     }
 
-    fun confirmDiscardAndOpenPending() {
+    fun enterEditMode() {
         val loaded = uiState as? InspectEditUiState.Loaded ?: return
-        val pendingUri = loaded.pendingTargetUri ?: return
-        loadTarget(pendingUri)
+        if (!loaded.result.isEditable) return
+        uiState = loaded.copy(isEditMode = true)
+    }
+
+    fun requestExitEditMode() {
+        val loaded = uiState as? InspectEditUiState.Loaded ?: return
+        if (!loaded.isEditMode) return
+        if (loaded.hasUnsavedChanges) {
+            uiState = loaded.copy(
+                pendingDiscardAction = PendingDiscardAction(
+                    type = PendingDiscardActionType.EXIT_EDIT_MODE,
+                ),
+            )
+        } else {
+            uiState = loaded.copy(isEditMode = false, pendingDiscardAction = null)
+        }
+    }
+
+    fun confirmDiscardAction() {
+        val loaded = uiState as? InspectEditUiState.Loaded ?: return
+        when (loaded.pendingDiscardAction?.type) {
+            PendingDiscardActionType.OPEN_FILE -> {
+                val pendingUri = loaded.pendingDiscardAction.targetUri ?: return
+                loadTarget(pendingUri)
+            }
+
+            PendingDiscardActionType.EXIT_EDIT_MODE -> {
+                uiState = loaded.copy(
+                    draft = loaded.originalDraft,
+                    isEditMode = false,
+                    pendingDiscardAction = null,
+                )
+            }
+
+            null -> Unit
+        }
     }
 
     fun dismissDiscardDialog() {
         val loaded = uiState as? InspectEditUiState.Loaded ?: return
-        uiState = loaded.copy(pendingTargetUri = null, showDiscardDialog = false)
+        uiState = loaded.copy(pendingDiscardAction = null)
     }
 
     fun updateDraft(transform: (EditableMetadataDraft) -> EditableMetadataDraft) {
@@ -113,4 +169,3 @@ class InspectEditViewModel(
         }
     }
 }
-

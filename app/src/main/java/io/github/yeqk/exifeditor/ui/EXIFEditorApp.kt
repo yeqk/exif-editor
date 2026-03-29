@@ -7,6 +7,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,6 +36,8 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ElevatedCard
@@ -55,8 +58,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimeInput
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -73,11 +79,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import io.github.yeqk.exifeditor.domain.model.AppTab
 import io.github.yeqk.exifeditor.domain.model.EditableMetadataDraft
+import io.github.yeqk.exifeditor.domain.model.ExifDateTimeFormatter
 import io.github.yeqk.exifeditor.domain.model.FolderSelection
 import io.github.yeqk.exifeditor.domain.model.MediaKind
 import io.github.yeqk.exifeditor.domain.model.MetadataEntry
@@ -93,6 +103,9 @@ import io.github.yeqk.exifeditor.ui.theme.ThemeMode
 import io.github.yeqk.exifeditor.ui.tools.DateSyncToolUiState
 import io.github.yeqk.exifeditor.ui.tools.ToolsViewModel
 import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -236,9 +249,11 @@ fun EXIFEditorApp(
                     modifier = Modifier.padding(innerPadding),
                     uiState = inspectState,
                     onOpenDocument = { documentPicker.launch(createOpenDocumentIntent()) },
+                    onEnterEditMode = inspectEditViewModel::enterEditMode,
+                    onExitEditMode = inspectEditViewModel::requestExitEditMode,
                     onResetDraft = inspectEditViewModel::resetDraft,
                     onSaveChanges = inspectEditViewModel::saveChanges,
-                    onDiscardConfirmed = inspectEditViewModel::confirmDiscardAndOpenPending,
+                    onDiscardConfirmed = inspectEditViewModel::confirmDiscardAction,
                     onDiscardDismissed = inspectEditViewModel::dismissDiscardDialog,
                     onDraftChanged = inspectEditViewModel::updateDraft,
                 )
@@ -315,6 +330,8 @@ private fun InspectEditScreen(
     modifier: Modifier = Modifier,
     uiState: InspectEditUiState,
     onOpenDocument: () -> Unit,
+    onEnterEditMode: () -> Unit,
+    onExitEditMode: () -> Unit,
     onResetDraft: () -> Unit,
     onSaveChanges: () -> Unit,
     onDiscardConfirmed: () -> Unit,
@@ -347,16 +364,28 @@ private fun InspectEditScreen(
                         }
                     },
                     title = { Text("Discard unsaved changes?") },
-                    text = { Text("Opening another file will lose your current edits.") },
+                    text = {
+                        Text(uiState.discardDialogMessage)
+                    },
+                )
+            }
+            if (uiState.isEditMode && uiState.result.draft != null) {
+                EditMetadataDialog(
+                    draft = uiState.draft,
+                    isEditable = uiState.result.isEditable,
+                    canSave = uiState.canSave,
+                    isSaving = uiState.isSaving,
+                    onClose = onExitEditMode,
+                    onResetDraft = onResetDraft,
+                    onSaveChanges = onSaveChanges,
+                    onDraftChanged = onDraftChanged,
                 )
             }
             LoadedInspectScreen(
                 modifier = modifier,
                 state = uiState,
                 onOpenDocument = onOpenDocument,
-                onResetDraft = onResetDraft,
-                onSaveChanges = onSaveChanges,
-                onDraftChanged = onDraftChanged,
+                onEnterEditMode = onEnterEditMode,
             )
         }
     }
@@ -390,7 +419,7 @@ private fun EmptyInspectScreen(
                     fontWeight = FontWeight.SemiBold,
                 )
                 Text(
-                    text = "Open an image or video to preview metadata, edit supported EXIF fields, and save changes when the file is writable.",
+                    text = "Open an image or video to inspect metadata. Writable images can be switched into edit mode when you want to update supported EXIF fields.",
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -398,7 +427,7 @@ private fun EmptyInspectScreen(
                     Text("Open image or video")
                 }
                 Text(
-                    text = "Images can be edited when the format and document provider support writes. Videos are view-only in this version.",
+                    text = "Images can be edited when the format and document provider support writes. Videos remain inspect-only in this version.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -412,9 +441,7 @@ private fun LoadedInspectScreen(
     modifier: Modifier,
     state: InspectEditUiState.Loaded,
     onOpenDocument: () -> Unit,
-    onResetDraft: () -> Unit,
-    onSaveChanges: () -> Unit,
-    onDraftChanged: ((EditableMetadataDraft) -> EditableMetadataDraft) -> Unit,
+    onEnterEditMode: () -> Unit,
 ) {
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -422,7 +449,11 @@ private fun LoadedInspectScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            PreviewHeaderCard(result = state.result, onOpenDocument = onOpenDocument)
+            PreviewHeaderCard(
+                result = state.result,
+                onOpenDocument = onOpenDocument,
+                onEnterEditMode = onEnterEditMode,
+            )
         }
         state.result.supportMessage?.let { supportMessage ->
             item { MessageCard(message = supportMessage) }
@@ -435,19 +466,6 @@ private fun LoadedInspectScreen(
                 }
             }
         }
-        if (state.result.draft != null) {
-            item {
-                EditableMetadataCard(
-                    draft = state.draft,
-                    isEditable = state.result.isEditable,
-                    canSave = state.canSave,
-                    isSaving = state.isSaving,
-                    onResetDraft = onResetDraft,
-                    onSaveChanges = onSaveChanges,
-                    onDraftChanged = onDraftChanged,
-                )
-            }
-        }
     }
 }
 
@@ -455,12 +473,20 @@ private fun LoadedInspectScreen(
 private fun PreviewHeaderCard(
     result: MetadataReadResult,
     onOpenDocument: () -> Unit,
+    onEnterEditMode: () -> Unit,
 ) {
     ElevatedCard {
         Column(
             modifier = Modifier.padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            Text(
+                text = result.target.displayName,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -490,27 +516,43 @@ private fun PreviewHeaderCard(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Text(
-                        text = result.target.displayName,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
                     StatusChip(label = result.statusLabel)
-                    Text(
-                        text = buildList {
-                            result.target.mimeType?.let(::add)
-                            result.target.sizeBytes?.let { add(formatSize(it)) }
-                            result.target.lastModified?.let { add(formatDate(it)) }
-                        }.joinToString(" | "),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                 }
             }
-            OutlinedButton(onClick = onOpenDocument) {
-                Text("Open another file")
+            if (result.isEditable) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = onOpenDocument,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(
+                            text = "Open another",
+                            maxLines = 1,
+                        )
+                    }
+                    Button(
+                        onClick = onEnterEditMode,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(
+                            text = "Edit metadata",
+                            maxLines = 1,
+                        )
+                    }
+                }
+            } else {
+                OutlinedButton(
+                    onClick = onOpenDocument,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = "Open another file",
+                        maxLines = 1,
+                    )
+                }
             }
         }
     }
@@ -555,61 +597,144 @@ private fun MetadataSectionCard(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun EditableMetadataCard(
+private fun EditMetadataDialog(
     draft: EditableMetadataDraft,
     isEditable: Boolean,
     canSave: Boolean,
     isSaving: Boolean,
+    onClose: () -> Unit,
     onResetDraft: () -> Unit,
     onSaveChanges: () -> Unit,
     onDraftChanged: ((EditableMetadataDraft) -> EditableMetadataDraft) -> Unit,
 ) {
+    Dialog(
+        onDismissRequest = onClose,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(modifier = Modifier.fillMaxSize()) {
+            Scaffold(
+                topBar = {
+                    TopAppBar(
+                        title = { Text("Edit metadata") },
+                        navigationIcon = {
+                            IconButton(onClick = onClose) {
+                                Icon(
+                                    Icons.AutoMirrored.Outlined.ArrowBack,
+                                    contentDescription = "Close editor",
+                                )
+                            }
+                        },
+                        actions = {
+                            TextButton(
+                                onClick = onSaveChanges,
+                                enabled = canSave,
+                            ) {
+                                if (isSaving) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                    )
+                                } else {
+                                    Text("Save")
+                                }
+                            }
+                        },
+                    )
+                },
+            ) { innerPadding ->
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding),
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    item {
+                        EditableMetadataCard(
+                            draft = draft,
+                            isEditable = isEditable,
+                            isSaving = isSaving,
+                            onResetDraft = onResetDraft,
+                            onDraftChanged = onDraftChanged,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EditableMetadataCard(
+    draft: EditableMetadataDraft,
+    isEditable: Boolean,
+    isSaving: Boolean,
+    onResetDraft: () -> Unit,
+    onDraftChanged: ((EditableMetadataDraft) -> EditableMetadataDraft) -> Unit,
+) {
+    var linkDigitizedToOriginal by rememberSaveable {
+        mutableStateOf(true)
+    }
+
     ElevatedCard {
         Column(
             modifier = Modifier.padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                text = "Editable metadata",
+                text = "Capture time",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
             )
-            Text(
-                text = "Dates use EXIF format: YYYY:MM:DD HH:MM:SS",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            MetadataTextField(
-                label = "DateTimeOriginal",
+            ExifDateTimeField(
+                label = "Original capture time",
                 value = draft.dateTimeOriginal,
                 enabled = isEditable && !isSaving,
-                onValueChanged = { value -> onDraftChanged { it.copy(dateTimeOriginal = value) } },
+                onValueChanged = { value ->
+                    onDraftChanged {
+                        it.copy(
+                            dateTimeOriginal = value,
+                            dateTimeDigitized = if (linkDigitizedToOriginal) value else it.dateTimeDigitized,
+                        )
+                    }
+                },
             )
-            MetadataTextField(
-                label = "DateTimeDigitized",
-                value = draft.dateTimeDigitized,
-                enabled = isEditable && !isSaving,
-                onValueChanged = { value -> onDraftChanged { it.copy(dateTimeDigitized = value) } },
-            )
-            MetadataTextField(
-                label = "Make",
-                value = draft.make,
-                enabled = isEditable && !isSaving,
-                onValueChanged = { value -> onDraftChanged { it.copy(make = value) } },
-            )
-            MetadataTextField(
-                label = "Model",
-                value = draft.model,
-                enabled = isEditable && !isSaving,
-                onValueChanged = { value -> onDraftChanged { it.copy(model = value) } },
-            )
-            MetadataTextField(
-                label = "Lens",
-                value = draft.lensModel,
-                enabled = isEditable && !isSaving,
-                onValueChanged = { value -> onDraftChanged { it.copy(lensModel = value) } },
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = "Match digitized time with capture time",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = linkDigitizedToOriginal,
+                    onCheckedChange = { checked ->
+                        linkDigitizedToOriginal = checked
+                        if (checked) {
+                            onDraftChanged { it.copy(dateTimeDigitized = it.dateTimeOriginal) }
+                        }
+                    },
+                    enabled = isEditable && !isSaving,
+                )
+            }
+            if (!linkDigitizedToOriginal) {
+                ExifDateTimeField(
+                    label = "Digitized time",
+                    value = draft.dateTimeDigitized,
+                    enabled = isEditable && !isSaving,
+                    onValueChanged = { value -> onDraftChanged { it.copy(dateTimeDigitized = value) } },
+                )
+            }
             MetadataTextField(
                 label = "Description",
                 value = draft.imageDescription,
@@ -628,6 +753,14 @@ private fun EditableMetadataCard(
                 enabled = isEditable && !isSaving,
                 onValueChanged = { value -> onDraftChanged { it.copy(copyright = value) } },
             )
+            MetadataTextField(
+                label = "User Comment",
+                value = draft.userComment,
+                enabled = isEditable && !isSaving,
+                onValueChanged = { value -> onDraftChanged { it.copy(userComment = value) } },
+                singleLine = false,
+                minLines = 3,
+            )
             if (!draft.isValid()) {
                 Text(
                     text = "One or more EXIF date fields are invalid.",
@@ -637,28 +770,186 @@ private fun EditableMetadataCard(
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.End,
             ) {
                 OutlinedButton(
                     onClick = onResetDraft,
                     enabled = isEditable && !isSaving,
-                    modifier = Modifier.weight(1f),
                 ) {
                     Text("Reset")
                 }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ExifDateTimeField(
+    label: String,
+    value: String,
+    enabled: Boolean,
+    onValueChanged: (String) -> Unit,
+) {
+    var showPicker by remember { mutableStateOf(false) }
+    val parsedDateTime = remember(value) { ExifDateTimeFormatter.parseOrNull(value) }
+    val displayFormatter = remember {
+        DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
+    }
+
+    ElevatedCard(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.elevatedCardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.75f),
+        ),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                text = parsedDateTime?.format(displayFormatter) ?: "Not set",
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 Button(
-                    onClick = onSaveChanges,
-                    enabled = canSave,
-                    modifier = Modifier.weight(1f),
+                    onClick = { showPicker = true },
+                    enabled = enabled,
                 ) {
-                    if (isSaving) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimary,
+                    Text(if (parsedDateTime == null) "Pick date & time" else "Change")
+                }
+                if (parsedDateTime != null) {
+                    OutlinedButton(
+                        onClick = { onValueChanged("") },
+                        enabled = enabled,
+                    ) {
+                        Text("Clear")
+                    }
+                }
+            }
+        }
+    }
+
+    if (showPicker) {
+        ExifDateTimePickerDialog(
+            label = label,
+            initialValue = parsedDateTime,
+            onDismiss = { showPicker = false },
+            onConfirm = { selected ->
+                onValueChanged(ExifDateTimeFormatter.format(selected))
+                showPicker = false
+            },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ExifDateTimePickerDialog(
+    label: String,
+    initialValue: LocalDateTime?,
+    onDismiss: () -> Unit,
+    onConfirm: (LocalDateTime) -> Unit,
+) {
+    val initialDate = initialValue?.toLocalDate() ?: LocalDate.now()
+    val initialTime = initialValue?.toLocalTime() ?: LocalTime.of(12, 0)
+    var secondsText by rememberSaveable {
+        mutableStateOf(initialTime.second.toString().padStart(2, '0'))
+    }
+    val seconds = secondsText.toIntOrNull()?.takeIf { it in 0..59 }
+    val zoneId = remember { ZoneId.systemDefault() }
+    val initialSelectedMillis = remember(initialDate, zoneId) {
+        initialDate.atStartOfDay(zoneId).toInstant().toEpochMilli()
+    }
+    val datePickerState = rememberDatePickerState(initialSelectedDateMillis = initialSelectedMillis)
+    val timePickerState = rememberTimePickerState(
+        initialHour = initialTime.hour,
+        initialMinute = initialTime.minute,
+        is24Hour = true,
+    )
+
+    DatePickerDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = {
+            TextButton(
+                enabled = seconds != null,
+                onClick = {
+                    val selectedMillis = datePickerState.selectedDateMillis ?: initialSelectedMillis
+                    val selectedDate = Instant.ofEpochMilli(selectedMillis)
+                        .atZone(zoneId)
+                        .toLocalDate()
+                    onConfirm(
+                        LocalDateTime.of(
+                            selectedDate,
+                            LocalTime.of(timePickerState.hour, timePickerState.minute, seconds ?: 0),
+                        ),
+                    )
+                },
+            ) {
+                Text("Done")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        },
+    ) {
+        LazyColumn(
+            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            item {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            item {
+                DatePicker(state = datePickerState)
+            }
+            item {
+                ElevatedCard(
+                    colors = CardDefaults.elevatedCardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    ),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            text = "Time",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
                         )
-                    } else {
-                        Text("Save changes")
+                        TimeInput(state = timePickerState)
+                        OutlinedTextField(
+                            value = secondsText,
+                            onValueChange = { newValue ->
+                                if (newValue.length <= 2 && newValue.all { it.isDigit() }) {
+                                    secondsText = newValue
+                                }
+                            },
+                            label = { Text("Seconds") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            isError = seconds == null,
+                            supportingText = if (seconds == null) {
+                                { Text("Enter 00 to 59") }
+                            } else {
+                                null
+                            },
+                        )
                     }
                 }
             }
@@ -672,6 +963,8 @@ private fun MetadataTextField(
     value: String,
     enabled: Boolean,
     onValueChanged: (String) -> Unit,
+    singleLine: Boolean = true,
+    minLines: Int = 1,
 ) {
     OutlinedTextField(
         value = value,
@@ -679,7 +972,8 @@ private fun MetadataTextField(
         modifier = Modifier.fillMaxWidth(),
         enabled = enabled,
         label = { Text(label) },
-        singleLine = true,
+        singleLine = singleLine,
+        minLines = minLines,
     )
 }
 

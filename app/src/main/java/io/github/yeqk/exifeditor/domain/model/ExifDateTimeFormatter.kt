@@ -1,6 +1,7 @@
 package io.github.yeqk.exifeditor.domain.model
 
 import java.time.Instant
+import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeParseException
@@ -14,15 +15,21 @@ object ExifDateTimeFormatter {
         return exifFormatter.format(Instant.ofEpochMilli(epochMillis).atZone(zoneId))
     }
 
+    fun format(localDateTime: LocalDateTime): String = exifFormatter.format(localDateTime)
+
     fun normalize(value: String): String = value.trim()
 
-    fun isValid(value: String): Boolean {
+    fun parseOrNull(value: String): LocalDateTime? {
+        val normalized = normalize(value)
+        if (normalized.isBlank()) return null
         return try {
-            exifFormatter.parse(normalize(value))
-            true
+            LocalDateTime.parse(normalized, exifFormatter)
         } catch (_: DateTimeParseException) {
-            false
+            null
         }
     }
-}
 
+    fun isValid(value: String): Boolean {
+        return parseOrNull(value) != null
+    }
+}

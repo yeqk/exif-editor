@@ -3,7 +3,7 @@ package io.github.yeqk.exifeditor.domain.model
 import android.net.Uri
 
 enum class AppTab(val title: String, val label: String) {
-    INSPECT(title = "Inspect & Edit", label = "Inspect/Edit"),
+    INSPECT(title = "Inspect", label = "Inspect"),
     TOOLS(title = "Tools", label = "Tools"),
 }
 
@@ -52,12 +52,10 @@ data class MediaSummary(
 data class EditableMetadataDraft(
     val dateTimeOriginal: String = "",
     val dateTimeDigitized: String = "",
-    val make: String = "",
-    val model: String = "",
-    val lensModel: String = "",
     val imageDescription: String = "",
     val artist: String = "",
     val copyright: String = "",
+    val userComment: String = "",
 ) {
     fun isValid(): Boolean {
         return listOf(dateTimeOriginal, dateTimeDigitized)

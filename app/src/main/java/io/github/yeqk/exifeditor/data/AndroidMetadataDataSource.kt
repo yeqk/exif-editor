@@ -62,16 +62,16 @@ class AndroidMetadataReader(private val context: Context) : MetadataReader {
                 entry(ExifInterface.TAG_SUBSEC_TIME, "SubSecTime", exif, MetadataGroup.TIMESTAMPS, editable = false),
             )
             val deviceEntries = listOf(
-                entry(ExifInterface.TAG_MAKE, "Make", exif, MetadataGroup.DEVICE, editable = true),
-                entry(ExifInterface.TAG_MODEL, "Model", exif, MetadataGroup.DEVICE, editable = true),
-                entry(ExifInterface.TAG_LENS_MODEL, "Lens Model", exif, MetadataGroup.DEVICE, editable = true),
+                entry(ExifInterface.TAG_MAKE, "Make", exif, MetadataGroup.DEVICE, editable = false),
+                entry(ExifInterface.TAG_MODEL, "Model", exif, MetadataGroup.DEVICE, editable = false),
+                entry(ExifInterface.TAG_LENS_MODEL, "Lens Model", exif, MetadataGroup.DEVICE, editable = false),
                 entry(ExifInterface.TAG_LENS_MAKE, "Lens Make", exif, MetadataGroup.DEVICE, editable = false),
                 entry(ExifInterface.TAG_IMAGE_DESCRIPTION, "Description", exif, MetadataGroup.DEVICE, editable = true),
                 entry(ExifInterface.TAG_ARTIST, "Artist", exif, MetadataGroup.DEVICE, editable = true),
                 entry(ExifInterface.TAG_COPYRIGHT, "Copyright", exif, MetadataGroup.DEVICE, editable = true),
                 entry(ExifInterface.TAG_SOFTWARE, "Software", exif, MetadataGroup.DEVICE, editable = false),
                 entry(ExifInterface.TAG_IMAGE_UNIQUE_ID, "Image Unique ID", exif, MetadataGroup.DEVICE, editable = false),
-                entry(ExifInterface.TAG_USER_COMMENT, "User Comment", exif, MetadataGroup.DEVICE, editable = false),
+                entry(ExifInterface.TAG_USER_COMMENT, "User Comment", exif, MetadataGroup.DEVICE, editable = true),
             )
             val locationEntries = buildList {
                 if (latLong != null) {
@@ -137,12 +137,10 @@ class AndroidMetadataReader(private val context: Context) : MetadataReader {
             val draft = EditableMetadataDraft(
                 dateTimeOriginal = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL).orEmpty(),
                 dateTimeDigitized = exif.getAttribute(ExifInterface.TAG_DATETIME_DIGITIZED).orEmpty(),
-                make = exif.getAttribute(ExifInterface.TAG_MAKE).orEmpty(),
-                model = exif.getAttribute(ExifInterface.TAG_MODEL).orEmpty(),
-                lensModel = exif.getAttribute(ExifInterface.TAG_LENS_MODEL).orEmpty(),
                 imageDescription = exif.getAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION).orEmpty(),
                 artist = exif.getAttribute(ExifInterface.TAG_ARTIST).orEmpty(),
                 copyright = exif.getAttribute(ExifInterface.TAG_COPYRIGHT).orEmpty(),
+                userComment = exif.getAttribute(ExifInterface.TAG_USER_COMMENT).orEmpty(),
             )
             val editable = target.canWrite && target.isWriteSupportedImage
             val supportMessage = when {
@@ -258,12 +256,10 @@ class AndroidMetadataWriter(private val context: Context) : MetadataWriter {
                     val exif = ExifInterface(parcelFileDescriptor.fileDescriptor)
                     exif.setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, normalizedOrNull(draft.dateTimeOriginal))
                     exif.setAttribute(ExifInterface.TAG_DATETIME_DIGITIZED, normalizedOrNull(draft.dateTimeDigitized))
-                    exif.setAttribute(ExifInterface.TAG_MAKE, normalizedOrNull(draft.make))
-                    exif.setAttribute(ExifInterface.TAG_MODEL, normalizedOrNull(draft.model))
-                    exif.setAttribute(ExifInterface.TAG_LENS_MODEL, normalizedOrNull(draft.lensModel))
                     exif.setAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION, normalizedOrNull(draft.imageDescription))
                     exif.setAttribute(ExifInterface.TAG_ARTIST, normalizedOrNull(draft.artist))
                     exif.setAttribute(ExifInterface.TAG_COPYRIGHT, normalizedOrNull(draft.copyright))
+                    exif.setAttribute(ExifInterface.TAG_USER_COMMENT, normalizedOrNull(draft.userComment))
                     exif.saveAttributes()
                 } ?: return@withContext WriteResult(false, "The selected file could not be opened for writing.")
                 WriteResult(true, "Metadata saved.")
