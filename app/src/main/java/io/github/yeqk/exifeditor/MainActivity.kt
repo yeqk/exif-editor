@@ -17,6 +17,7 @@ import io.github.yeqk.exifeditor.data.AndroidMetadataWriter
 import io.github.yeqk.exifeditor.data.SyncCaptureDateToolOperation
 import io.github.yeqk.exifeditor.data.ThemePreferences
 import io.github.yeqk.exifeditor.ui.EXIFEditorApp
+import io.github.yeqk.exifeditor.ui.theme.AppPalette
 import io.github.yeqk.exifeditor.ui.inspect.InspectEditViewModel
 import io.github.yeqk.exifeditor.ui.theme.EXIFEditorTheme
 import io.github.yeqk.exifeditor.ui.theme.ThemeMode
@@ -38,6 +39,9 @@ class MainActivity : ComponentActivity() {
             var themeMode by remember(appContext) {
                 mutableStateOf(themePreferences.loadThemeMode())
             }
+            var appPalette by remember(appContext) {
+                mutableStateOf(themePreferences.loadAppPalette())
+            }
 
             val inspectEditViewModel: InspectEditViewModel = viewModel(
                 factory = simpleViewModelFactory {
@@ -52,15 +56,21 @@ class MainActivity : ComponentActivity() {
 
             EXIFEditorTheme(
                 themeMode = themeMode,
+                appPalette = appPalette,
                 dynamicColor = false,
             ) {
                 EXIFEditorApp(
                     inspectEditViewModel = inspectEditViewModel,
                     toolsViewModel = toolsViewModel,
                     themeMode = themeMode,
+                    appPalette = appPalette,
                     onThemeModeChange = { newThemeMode: ThemeMode ->
                         themeMode = newThemeMode
                         themePreferences.saveThemeMode(newThemeMode)
+                    },
+                    onAppPaletteChange = { newPalette: AppPalette ->
+                        appPalette = newPalette
+                        themePreferences.saveAppPalette(newPalette)
                     },
                 )
             }

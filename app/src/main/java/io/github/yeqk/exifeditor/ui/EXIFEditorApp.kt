@@ -7,6 +7,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -99,6 +101,7 @@ import io.github.yeqk.exifeditor.domain.model.ToolPreviewStatus
 import io.github.yeqk.exifeditor.domain.model.ToolRunSummary
 import io.github.yeqk.exifeditor.ui.inspect.InspectEditUiState
 import io.github.yeqk.exifeditor.ui.inspect.InspectEditViewModel
+import io.github.yeqk.exifeditor.ui.theme.AppPalette
 import io.github.yeqk.exifeditor.ui.theme.ThemeMode
 import io.github.yeqk.exifeditor.ui.tools.DateSyncToolUiState
 import io.github.yeqk.exifeditor.ui.tools.ToolsViewModel
@@ -123,14 +126,16 @@ fun EXIFEditorApp(
     inspectEditViewModel: InspectEditViewModel,
     toolsViewModel: ToolsViewModel,
     themeMode: ThemeMode,
+    appPalette: AppPalette,
     onThemeModeChange: (ThemeMode) -> Unit,
+    onAppPaletteChange: (AppPalette) -> Unit,
 ) {
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     var currentTab by rememberSaveable { mutableStateOf(AppTab.INSPECT) }
     var showOverflow by remember { mutableStateOf(false) }
     var showAboutDialog by remember { mutableStateOf(false) }
-    var showAppearanceDialog by remember { mutableStateOf(false) }
+    var showCustomizationDialog by remember { mutableStateOf(false) }
 
     val inspectState = inspectEditViewModel.uiState
     val selectedTool = toolsViewModel.selectedTool
@@ -211,11 +216,11 @@ fun EXIFEditorApp(
                                 onDismissRequest = { showOverflow = false },
                             ) {
                                 DropdownMenuItem(
-                                    text = { Text("Appearance") },
+                                    text = { Text("Customization") },
                                     leadingIcon = { Icon(Icons.Outlined.Palette, contentDescription = null) },
                                     onClick = {
                                         showOverflow = false
-                                        showAppearanceDialog = true
+                                        showCustomizationDialog = true
                                     },
                                 )
                                 DropdownMenuItem(
@@ -283,17 +288,22 @@ fun EXIFEditorApp(
         )
     }
 
-    if (showAppearanceDialog) {
+    if (showCustomizationDialog) {
         AlertDialog(
-            onDismissRequest = { showAppearanceDialog = false },
+            onDismissRequest = { showCustomizationDialog = false },
             confirmButton = {
-                TextButton(onClick = { showAppearanceDialog = false }) {
+                TextButton(onClick = { showCustomizationDialog = false }) {
                     Text("Done")
                 }
             },
-            title = { Text("Appearance") },
+            title = { Text("Customization") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = "Theme mode",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                     ThemeMode.entries.forEach { option ->
                         Row(
                             modifier = Modifier
@@ -316,9 +326,64 @@ fun EXIFEditorApp(
                             )
                         }
                     }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Text(
+                        text = "Color palette",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    AppPalette.entries.forEach { option ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable {
+                                    onAppPaletteChange(option)
+                                }
+                                .padding(horizontal = 6.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            RadioButton(
+                                selected = appPalette == option,
+                                onClick = { onAppPaletteChange(option) },
+                            )
+                            PaletteSwatchRow(swatches = option.swatches)
+                            Text(
+                                text = option.label,
+                                style = MaterialTheme.typography.bodyLarge,
+                            )
+                        }
+                    }
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun PaletteSwatchRow(
+    swatches: List<Color>,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        swatches.forEach { swatch ->
+            Box(
+                modifier = Modifier
+                    .size(14.dp)
+                    .clip(CircleShape)
+                    .background(swatch)
+                    .border(
+                        width = 1.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant,
+                        shape = CircleShape,
+                    ),
+            )
+        }
     }
 }
 
