@@ -1,0 +1,563 @@
+package io.github.yeqk.exifeditor.data
+
+import android.content.ContentResolver
+import android.content.Context
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import androidx.documentfile.provider.DocumentFile
+import androidx.exifinterface.media.ExifInterface
+import io.github.yeqk.exifeditor.domain.model.DateSyncPlanner
+import io.github.yeqk.exifeditor.domain.model.EditableMetadataDraft
+import io.github.yeqk.exifeditor.domain.model.ExifDateTimeFormatter
+import io.github.yeqk.exifeditor.domain.model.FolderSelection
+import io.github.yeqk.exifeditor.domain.model.FolderToolOperation
+import io.github.yeqk.exifeditor.domain.model.FolderTreeScanner
+import io.github.yeqk.exifeditor.domain.model.MediaKind
+import io.github.yeqk.exifeditor.domain.model.MediaSummary
+import io.github.yeqk.exifeditor.domain.model.MediaTarget
+import io.github.yeqk.exifeditor.domain.model.MetadataEntry
+import io.github.yeqk.exifeditor.domain.model.MetadataGroup
+import io.github.yeqk.exifeditor.domain.model.MetadataReadResult
+import io.github.yeqk.exifeditor.domain.model.MetadataReader
+import io.github.yeqk.exifeditor.domain.model.MetadataWriter
+import io.github.yeqk.exifeditor.domain.model.ToolPreviewRow
+import io.github.yeqk.exifeditor.domain.model.ToolPreviewStatus
+import io.github.yeqk.exifeditor.domain.model.ToolRunConfig
+import io.github.yeqk.exifeditor.domain.model.ToolRunResult
+import io.github.yeqk.exifeditor.domain.model.ToolRunSummary
+import io.github.yeqk.exifeditor.domain.model.WriteResult
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.util.Locale
+
+private val writableMimeTypes = setOf("image/jpeg", "image/png", "image/webp")
+private val writableExtensions = setOf("jpg", "jpeg", "png", "webp")
+
+class AndroidMetadataReader(private val context: Context) : MetadataReader {
+    private val resolver: ContentResolver = context.contentResolver
+
+    override suspend fun read(targetUri: Uri): MetadataReadResult = withContext(Dispatchers.IO) {
+        val target = buildSingleTarget(context, targetUri)
+        when (target.mediaKind) {
+            MediaKind.IMAGE -> readImage(target)
+            MediaKind.VIDEO -> readVideo(target)
+            MediaKind.OTHER -> unsupportedTarget(target)
+        }
+    }
+
+    private fun readImage(target: MediaTarget): MetadataReadResult {
+        return resolver.openInputStream(target.uri)?.use { inputStream ->
+            val exif = ExifInterface(inputStream)
+            val latLong = exif.latLong
+            val timestampEntries = listOf(
+                entry(ExifInterface.TAG_DATETIME_ORIGINAL, "DateTimeOriginal", exif, MetadataGroup.TIMESTAMPS, editable = true),
+                entry(ExifInterface.TAG_OFFSET_TIME_ORIGINAL, "OffsetTimeOriginal", exif, MetadataGroup.TIMESTAMPS, editable = false),
+                entry(ExifInterface.TAG_SUBSEC_TIME_ORIGINAL, "SubSecTimeOriginal", exif, MetadataGroup.TIMESTAMPS, editable = false),
+                entry(ExifInterface.TAG_DATETIME_DIGITIZED, "DateTimeDigitized", exif, MetadataGroup.TIMESTAMPS, editable = true),
+                entry(ExifInterface.TAG_OFFSET_TIME_DIGITIZED, "OffsetTimeDigitized", exif, MetadataGroup.TIMESTAMPS, editable = false),
+                entry(ExifInterface.TAG_SUBSEC_TIME_DIGITIZED, "SubSecTimeDigitized", exif, MetadataGroup.TIMESTAMPS, editable = false),
+                entry(ExifInterface.TAG_DATETIME, "DateTime", exif, MetadataGroup.TIMESTAMPS, editable = false),
+                entry(ExifInterface.TAG_OFFSET_TIME, "OffsetTime", exif, MetadataGroup.TIMESTAMPS, editable = false),
+                entry(ExifInterface.TAG_SUBSEC_TIME, "SubSecTime", exif, MetadataGroup.TIMESTAMPS, editable = false),
+            )
+            val deviceEntries = listOf(
+                entry(ExifInterface.TAG_MAKE, "Make", exif, MetadataGroup.DEVICE, editable = true),
+                entry(ExifInterface.TAG_MODEL, "Model", exif, MetadataGroup.DEVICE, editable = true),
+                entry(ExifInterface.TAG_LENS_MODEL, "Lens Model", exif, MetadataGroup.DEVICE, editable = true),
+                entry(ExifInterface.TAG_LENS_MAKE, "Lens Make", exif, MetadataGroup.DEVICE, editable = false),
+                entry(ExifInterface.TAG_IMAGE_DESCRIPTION, "Description", exif, MetadataGroup.DEVICE, editable = true),
+                entry(ExifInterface.TAG_ARTIST, "Artist", exif, MetadataGroup.DEVICE, editable = true),
+                entry(ExifInterface.TAG_COPYRIGHT, "Copyright", exif, MetadataGroup.DEVICE, editable = true),
+                entry(ExifInterface.TAG_SOFTWARE, "Software", exif, MetadataGroup.DEVICE, editable = false),
+                entry(ExifInterface.TAG_IMAGE_UNIQUE_ID, "Image Unique ID", exif, MetadataGroup.DEVICE, editable = false),
+                entry(ExifInterface.TAG_USER_COMMENT, "User Comment", exif, MetadataGroup.DEVICE, editable = false),
+            )
+            val locationEntries = buildList {
+                if (latLong != null) {
+                    add(MetadataEntry("latitude", "Latitude", "%.5f".format(Locale.US, latLong[0]), false, MetadataGroup.LOCATION))
+                    add(MetadataEntry("longitude", "Longitude", "%.5f".format(Locale.US, latLong[1]), false, MetadataGroup.LOCATION))
+                }
+                exif.getAltitude(0.0).takeIf { it != 0.0 }?.let {
+                    add(MetadataEntry("altitude", "Altitude", "${"%.1f".format(Locale.US, it)} m", false, MetadataGroup.LOCATION))
+                }
+                attr(exif, ExifInterface.TAG_GPS_DATESTAMP, "GPSDateStamp", MetadataGroup.LOCATION)?.let(::add)
+                attr(exif, ExifInterface.TAG_GPS_TIMESTAMP, "GPSTimeStamp", MetadataGroup.LOCATION)?.let(::add)
+                attr(exif, ExifInterface.TAG_GPS_PROCESSING_METHOD, "GPSProcessingMethod", MetadataGroup.LOCATION)?.let(::add)
+            }
+            val cameraEntries = listOfNotNull(
+                attr(exif, ExifInterface.TAG_F_NUMBER, "F-Number", MetadataGroup.CAMERA),
+                attr(exif, ExifInterface.TAG_EXPOSURE_TIME, "Exposure", MetadataGroup.CAMERA),
+                attr(exif, ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, "ISO", MetadataGroup.CAMERA),
+                attr(exif, ExifInterface.TAG_FOCAL_LENGTH, "Focal Length", MetadataGroup.CAMERA),
+                attr(exif, ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, "35mm Focal Length", MetadataGroup.CAMERA),
+                attr(exif, ExifInterface.TAG_FLASH, "Flash", MetadataGroup.CAMERA),
+                attr(exif, ExifInterface.TAG_WHITE_BALANCE, "White Balance", MetadataGroup.CAMERA),
+                attr(exif, ExifInterface.TAG_ORIENTATION, "Orientation", MetadataGroup.CAMERA)?.copy(
+                    value = orientationLabel(exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_UNDEFINED)),
+                ),
+            )
+            val fileEntries = listOfNotNull(
+                MetadataEntry("mimeType", "MIME Type", target.mimeType ?: "Unknown", false, MetadataGroup.FILE),
+                target.lastModified?.let {
+                    MetadataEntry("lastModified", "Last Modified", formatDisplayDate(it), false, MetadataGroup.FILE)
+                },
+                target.sizeBytes?.let {
+                    MetadataEntry("sizeBytes", "File Size", formatSize(it), false, MetadataGroup.FILE)
+                },
+                formatImageDimensions(exif)?.let {
+                    MetadataEntry("dimensions", "Dimensions", it, false, MetadataGroup.FILE)
+                },
+                attr(exif, ExifInterface.TAG_COLOR_SPACE, "Color Space", MetadataGroup.FILE),
+                attr(exif, ExifInterface.TAG_X_RESOLUTION, "X Resolution", MetadataGroup.FILE),
+                attr(exif, ExifInterface.TAG_Y_RESOLUTION, "Y Resolution", MetadataGroup.FILE),
+                attr(exif, ExifInterface.TAG_RESOLUTION_UNIT, "Resolution Unit", MetadataGroup.FILE),
+            )
+            val sections = mapOf(
+                MetadataGroup.TIMESTAMPS to timestampEntries.filterNotNullOrBlank(),
+                MetadataGroup.DEVICE to deviceEntries.filterNotNullOrBlank(),
+                MetadataGroup.LOCATION to locationEntries.filterNotNullOrBlank(),
+                MetadataGroup.CAMERA to cameraEntries.filterNotNullOrBlank(),
+                MetadataGroup.FILE to fileEntries.filterNotNullOrBlank(),
+            )
+            val captureDate = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
+                ?: exif.getAttribute(ExifInterface.TAG_DATETIME_DIGITIZED)
+            val summary = MediaSummary(
+                captureDate = captureDate,
+                captureOffset = exif.getAttribute(ExifInterface.TAG_OFFSET_TIME_ORIGINAL)
+                    ?: exif.getAttribute(ExifInterface.TAG_OFFSET_TIME_DIGITIZED),
+                dimensions = formatImageDimensions(exif),
+                gps = latLong?.let {
+                    "%.5f, %.5f".format(Locale.US, it[0], it[1])
+                },
+                orientationOrDuration = orientationLabel(
+                    exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_UNDEFINED),
+                ),
+            )
+            val draft = EditableMetadataDraft(
+                dateTimeOriginal = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL).orEmpty(),
+                dateTimeDigitized = exif.getAttribute(ExifInterface.TAG_DATETIME_DIGITIZED).orEmpty(),
+                make = exif.getAttribute(ExifInterface.TAG_MAKE).orEmpty(),
+                model = exif.getAttribute(ExifInterface.TAG_MODEL).orEmpty(),
+                lensModel = exif.getAttribute(ExifInterface.TAG_LENS_MODEL).orEmpty(),
+                imageDescription = exif.getAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION).orEmpty(),
+                artist = exif.getAttribute(ExifInterface.TAG_ARTIST).orEmpty(),
+                copyright = exif.getAttribute(ExifInterface.TAG_COPYRIGHT).orEmpty(),
+            )
+            val editable = target.canWrite && target.isWriteSupportedImage
+            val supportMessage = when {
+                !target.isWriteSupportedImage -> "This image format can be viewed but not written in v1."
+                !target.canWrite -> "This file is available in read-only mode."
+                else -> null
+            }
+            val statusLabel = when {
+                editable -> "Writable EXIF image"
+                !target.isWriteSupportedImage -> "Read-only image format"
+                else -> "Read-only image access"
+            }
+            MetadataReadResult(
+                target = target,
+                summary = summary,
+                sections = sections,
+                draft = draft,
+                isEditable = editable,
+                statusLabel = statusLabel,
+                supportMessage = supportMessage,
+            )
+        } ?: unsupportedTarget(target)
+    }
+
+    private fun readVideo(target: MediaTarget): MetadataReadResult {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(context, target.uri)
+            val width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+            val height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+            val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+            val date = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DATE)
+            val sections = mapOf(
+                MetadataGroup.TIMESTAMPS to listOfNotNull(
+                    date?.let {
+                        MetadataEntry("date", "Embedded Date", it, false, MetadataGroup.TIMESTAMPS)
+                    },
+                ),
+                MetadataGroup.DEVICE to emptyList(),
+                MetadataGroup.LOCATION to emptyList(),
+                MetadataGroup.CAMERA to emptyList(),
+                MetadataGroup.FILE to listOfNotNull(
+                    MetadataEntry("mimeType", "MIME Type", target.mimeType ?: "Unknown", false, MetadataGroup.FILE),
+                    target.lastModified?.let {
+                        MetadataEntry("lastModified", "Last Modified", formatDisplayDate(it), false, MetadataGroup.FILE)
+                    },
+                    durationMs?.let {
+                        MetadataEntry("duration", "Duration", formatDuration(it), false, MetadataGroup.FILE)
+                    },
+                    if (width != null && height != null) {
+                        MetadataEntry("dimensions", "Dimensions", "${width} x ${height}", false, MetadataGroup.FILE)
+                    } else {
+                        null
+                    },
+                    target.sizeBytes?.let {
+                        MetadataEntry("sizeBytes", "File Size", formatSize(it), false, MetadataGroup.FILE)
+                    },
+                ),
+            )
+            MetadataReadResult(
+                target = target,
+                summary = MediaSummary(
+                    captureDate = date,
+                    captureOffset = null,
+                    dimensions = if (width != null && height != null) "${width} x ${height}" else null,
+                    gps = null,
+                    orientationOrDuration = durationMs?.let(::formatDuration),
+                ),
+                sections = sections,
+                draft = null,
+                isEditable = false,
+                statusLabel = "Preview-only video",
+                supportMessage = "Video metadata editing is planned for a future version.",
+            )
+        } finally {
+            retriever.release()
+        }
+    }
+
+    private fun unsupportedTarget(target: MediaTarget): MetadataReadResult {
+        return MetadataReadResult(
+            target = target,
+            summary = MediaSummary(null, null, null, null, null),
+            sections = emptyMap(),
+            draft = null,
+            isEditable = false,
+            statusLabel = "Unsupported file",
+            supportMessage = "This file type is not supported yet.",
+        )
+    }
+}
+
+class AndroidMetadataWriter(private val context: Context) : MetadataWriter {
+    private val resolver: ContentResolver = context.contentResolver
+
+    override suspend fun write(target: MediaTarget, draft: EditableMetadataDraft): WriteResult =
+        withContext(Dispatchers.IO) {
+            if (target.mediaKind != MediaKind.IMAGE) {
+                return@withContext WriteResult(false, "Only image EXIF writing is supported in v1.")
+            }
+            if (!target.isWriteSupportedImage) {
+                return@withContext WriteResult(false, "This image format is read-only in v1.")
+            }
+            if (!target.canWrite) {
+                return@withContext WriteResult(false, "This document is not writable.")
+            }
+            if (!draft.isValid()) {
+                return@withContext WriteResult(false, "Please fix invalid EXIF date values before saving.")
+            }
+
+            return@withContext try {
+                resolver.openFileDescriptor(target.uri, "rw")?.use { parcelFileDescriptor ->
+                    val exif = ExifInterface(parcelFileDescriptor.fileDescriptor)
+                    exif.setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, normalizedOrNull(draft.dateTimeOriginal))
+                    exif.setAttribute(ExifInterface.TAG_DATETIME_DIGITIZED, normalizedOrNull(draft.dateTimeDigitized))
+                    exif.setAttribute(ExifInterface.TAG_MAKE, normalizedOrNull(draft.make))
+                    exif.setAttribute(ExifInterface.TAG_MODEL, normalizedOrNull(draft.model))
+                    exif.setAttribute(ExifInterface.TAG_LENS_MODEL, normalizedOrNull(draft.lensModel))
+                    exif.setAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION, normalizedOrNull(draft.imageDescription))
+                    exif.setAttribute(ExifInterface.TAG_ARTIST, normalizedOrNull(draft.artist))
+                    exif.setAttribute(ExifInterface.TAG_COPYRIGHT, normalizedOrNull(draft.copyright))
+                    exif.saveAttributes()
+                } ?: return@withContext WriteResult(false, "The selected file could not be opened for writing.")
+                WriteResult(true, "Metadata saved.")
+            } catch (error: IOException) {
+                WriteResult(false, error.message ?: "Saving metadata failed.")
+            } catch (error: SecurityException) {
+                WriteResult(false, "The document provider denied write access.")
+            }
+        }
+}
+
+class AndroidFolderTreeScanner(private val context: Context) : FolderTreeScanner {
+    override suspend fun scan(folder: FolderSelection, config: ToolRunConfig): List<MediaTarget> =
+        withContext(Dispatchers.IO) {
+            val root = DocumentFile.fromTreeUri(context, folder.uri) ?: return@withContext emptyList()
+            val results = mutableListOf<MediaTarget>()
+            collectFiles(root, config.recursive, results)
+            return@withContext results.filter { target ->
+                when (target.mediaKind) {
+                    MediaKind.IMAGE -> config.includeImages
+                    MediaKind.VIDEO -> config.includeVideos
+                    MediaKind.OTHER -> false
+                }
+            }.sortedBy { it.displayName.lowercase(Locale.US) }
+        }
+
+    private fun collectFiles(
+        current: DocumentFile,
+        recursive: Boolean,
+        results: MutableList<MediaTarget>,
+    ) {
+        current.listFiles().forEach { file ->
+            when {
+                file.isDirectory && recursive -> collectFiles(file, recursive, results)
+                file.isFile -> results += buildTreeTarget(context, file)
+            }
+        }
+    }
+}
+
+class SyncCaptureDateToolOperation(
+    private val context: Context,
+    private val metadataWriter: MetadataWriter,
+) : FolderToolOperation {
+    private val resolver: ContentResolver = context.contentResolver
+
+    override suspend fun preview(targets: List<MediaTarget>, config: ToolRunConfig): ToolRunResult =
+        withContext(Dispatchers.IO) {
+            val rows = targets.map { target -> buildPreviewRow(target) }
+            ToolRunResult(rows, summarize(rows))
+        }
+
+    override suspend fun apply(targets: List<MediaTarget>, config: ToolRunConfig): ToolRunResult =
+        withContext(Dispatchers.IO) {
+            val preview = preview(targets, config)
+            preview.rows.filter { it.status == ToolPreviewStatus.WILL_CHANGE }.forEach { row ->
+                val proposedValue = row.proposedValue ?: return@forEach
+                val draft = EditableMetadataDraft(
+                    dateTimeOriginal = proposedValue,
+                    dateTimeDigitized = proposedValue,
+                )
+                metadataWriter.write(row.target, draft)
+            }
+            preview(targets, config)
+        }
+
+    private fun buildPreviewRow(target: MediaTarget): ToolPreviewRow {
+        val lastModifiedValue = target.lastModified?.let(ExifDateTimeFormatter::formatEpochMillis)
+        if (target.mediaKind == MediaKind.VIDEO) {
+            return ToolPreviewRow(
+                target = target,
+                currentValue = null,
+                lastModifiedValue = lastModifiedValue,
+                proposedValue = lastModifiedValue,
+                status = ToolPreviewStatus.UNSUPPORTED,
+                message = "Video metadata writing is not supported yet.",
+            )
+        }
+        if (target.mediaKind != MediaKind.IMAGE) {
+            return ToolPreviewRow(
+                target = target,
+                currentValue = null,
+                lastModifiedValue = lastModifiedValue,
+                proposedValue = lastModifiedValue,
+                status = ToolPreviewStatus.UNSUPPORTED,
+                message = "Unsupported file type.",
+            )
+        }
+        if (lastModifiedValue == null) {
+            return ToolPreviewRow(
+                target = target,
+                currentValue = null,
+                lastModifiedValue = null,
+                proposedValue = null,
+                status = ToolPreviewStatus.ERROR,
+                message = "Missing file modified timestamp.",
+            )
+        }
+        if (!target.isWriteSupportedImage) {
+            return ToolPreviewRow(
+                target = target,
+                currentValue = readCurrentExifDate(target),
+                lastModifiedValue = lastModifiedValue,
+                proposedValue = lastModifiedValue,
+                status = ToolPreviewStatus.UNSUPPORTED,
+                message = "This image format is read-only in v1.",
+            )
+        }
+        if (!target.canWrite) {
+            return ToolPreviewRow(
+                target = target,
+                currentValue = readCurrentExifDate(target),
+                lastModifiedValue = lastModifiedValue,
+                proposedValue = lastModifiedValue,
+                status = ToolPreviewStatus.UNSUPPORTED,
+                message = "Folder access is read-only for this file.",
+            )
+        }
+
+        return try {
+            val currentValue = readCurrentExifDate(target)
+            val status = DateSyncPlanner.classify(
+                target = target,
+                currentValue = currentValue,
+                proposedValue = lastModifiedValue,
+            )
+            ToolPreviewRow(
+                target = target,
+                currentValue = currentValue,
+                lastModifiedValue = lastModifiedValue,
+                proposedValue = lastModifiedValue,
+                status = status,
+                message = when (status) {
+                    ToolPreviewStatus.WILL_CHANGE -> "DateTimeOriginal and DateTimeDigitized will be updated."
+                    ToolPreviewStatus.NO_CHANGE -> "Capture date already matches the file modified date."
+                    ToolPreviewStatus.UNSUPPORTED -> "This file cannot be updated."
+                    ToolPreviewStatus.ERROR -> "Unable to build a change plan."
+                },
+            )
+        } catch (error: IOException) {
+            ToolPreviewRow(
+                target = target,
+                currentValue = null,
+                lastModifiedValue = lastModifiedValue,
+                proposedValue = lastModifiedValue,
+                status = ToolPreviewStatus.ERROR,
+                message = error.message ?: "Failed to inspect the image metadata.",
+            )
+        }
+    }
+
+    private fun readCurrentExifDate(target: MediaTarget): String? {
+        resolver.openInputStream(target.uri)?.use { inputStream ->
+            val exif = ExifInterface(inputStream)
+            return exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
+                ?: exif.getAttribute(ExifInterface.TAG_DATETIME_DIGITIZED)
+        }
+        return null
+    }
+}
+
+fun buildSingleTarget(context: Context, uri: Uri): MediaTarget {
+    val documentFile = DocumentFile.fromSingleUri(context, uri)
+    return buildTarget(
+        uri = uri,
+        displayName = documentFile?.name ?: uri.lastPathSegment.orEmpty(),
+        mimeType = documentFile?.type ?: context.contentResolver.getType(uri),
+        lastModified = documentFile?.lastModified()?.takeIf { it > 0L },
+        sizeBytes = documentFile?.length()?.takeIf { it >= 0L },
+        canWrite = documentFile?.canWrite() == true,
+    )
+}
+
+private fun buildTreeTarget(context: Context, file: DocumentFile): MediaTarget {
+    return buildTarget(
+        uri = file.uri,
+        displayName = file.name ?: file.uri.lastPathSegment.orEmpty(),
+        mimeType = file.type ?: context.contentResolver.getType(file.uri),
+        lastModified = file.lastModified().takeIf { it > 0L },
+        sizeBytes = file.length().takeIf { it >= 0L },
+        canWrite = file.canWrite(),
+    )
+}
+
+private fun buildTarget(
+    uri: Uri,
+    displayName: String,
+    mimeType: String?,
+    lastModified: Long?,
+    sizeBytes: Long?,
+    canWrite: Boolean,
+): MediaTarget {
+    val mediaKind = detectMediaKind(mimeType, displayName)
+    val extension = displayName.substringAfterLast('.', missingDelimiterValue = "").lowercase(Locale.US)
+    return MediaTarget(
+        uri = uri,
+        displayName = displayName,
+        mimeType = mimeType,
+        mediaKind = mediaKind,
+        lastModified = lastModified,
+        sizeBytes = sizeBytes,
+        canWrite = canWrite,
+        isWriteSupportedImage = mediaKind == MediaKind.IMAGE &&
+            (mimeType in writableMimeTypes || extension in writableExtensions),
+    )
+}
+
+private fun detectMediaKind(mimeType: String?, displayName: String): MediaKind {
+    val normalizedMime = mimeType.orEmpty().lowercase(Locale.US)
+    if (normalizedMime.startsWith("image/")) return MediaKind.IMAGE
+    if (normalizedMime.startsWith("video/")) return MediaKind.VIDEO
+    val extension = displayName.substringAfterLast('.', missingDelimiterValue = "").lowercase(Locale.US)
+    return when (extension) {
+        "jpg", "jpeg", "png", "webp", "heic", "heif", "dng", "avif" -> MediaKind.IMAGE
+        "mp4", "mov", "mkv", "webm", "avi", "3gp" -> MediaKind.VIDEO
+        else -> MediaKind.OTHER
+    }
+}
+
+private fun summarize(rows: List<ToolPreviewRow>): ToolRunSummary {
+    return ToolRunSummary(
+        scannedCount = rows.size,
+        eligibleCount = rows.count { it.status == ToolPreviewStatus.WILL_CHANGE || it.status == ToolPreviewStatus.NO_CHANGE },
+        willChangeCount = rows.count { it.status == ToolPreviewStatus.WILL_CHANGE },
+        noChangeCount = rows.count { it.status == ToolPreviewStatus.NO_CHANGE },
+        unsupportedCount = rows.count { it.status == ToolPreviewStatus.UNSUPPORTED },
+        errorCount = rows.count { it.status == ToolPreviewStatus.ERROR },
+    )
+}
+
+private fun entry(
+    tag: String,
+    label: String,
+    exif: ExifInterface,
+    group: MetadataGroup,
+    editable: Boolean,
+): MetadataEntry? {
+    return attr(exif, tag, label, group, editable)
+}
+
+private fun attr(
+    exif: ExifInterface,
+    tag: String,
+    label: String,
+    group: MetadataGroup,
+    editable: Boolean = false,
+): MetadataEntry? {
+    val value = exif.getAttribute(tag)?.takeIf { it.isNotBlank() } ?: return null
+    return MetadataEntry(tag, label, value, editable, group)
+}
+
+private fun List<MetadataEntry?>.filterNotNullOrBlank(): List<MetadataEntry> =
+    filterNotNull().filter { it.value.isNotBlank() }
+
+private fun formatImageDimensions(exif: ExifInterface): String? {
+    val width = exif.getAttributeInt(ExifInterface.TAG_IMAGE_WIDTH, 0)
+        .takeIf { it > 0 }
+        ?: exif.getAttributeInt(ExifInterface.TAG_PIXEL_X_DIMENSION, 0).takeIf { it > 0 }
+    val height = exif.getAttributeInt(ExifInterface.TAG_IMAGE_LENGTH, 0)
+        .takeIf { it > 0 }
+        ?: exif.getAttributeInt(ExifInterface.TAG_PIXEL_Y_DIMENSION, 0).takeIf { it > 0 }
+    return if (width != null && height != null) "${width} x ${height}" else null
+}
+
+private fun normalizedOrNull(value: String): String? = value.trim().ifBlank { null }
+
+private fun formatDuration(durationMs: Long): String {
+    val totalSeconds = durationMs / 1000
+    val minutes = totalSeconds / 60
+    val seconds = totalSeconds % 60
+    return String.format(Locale.US, "%d:%02d", minutes, seconds)
+}
+
+private fun formatDisplayDate(epochMillis: Long): String {
+    return java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.US)
+        .format(java.time.Instant.ofEpochMilli(epochMillis).atZone(java.time.ZoneId.systemDefault()))
+}
+
+private fun formatSize(sizeBytes: Long): String {
+    val kb = sizeBytes / 1024.0
+    return when {
+        kb < 1024 -> String.format(Locale.US, "%.1f KB", kb)
+        else -> String.format(Locale.US, "%.1f MB", kb / 1024.0)
+    }
+}
+
+private fun orientationLabel(value: Int): String {
+    return when (value) {
+        ExifInterface.ORIENTATION_NORMAL -> "Normal"
+        ExifInterface.ORIENTATION_ROTATE_90 -> "Rotate 90"
+        ExifInterface.ORIENTATION_ROTATE_180 -> "Rotate 180"
+        ExifInterface.ORIENTATION_ROTATE_270 -> "Rotate 270"
+        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> "Flip horizontal"
+        ExifInterface.ORIENTATION_FLIP_VERTICAL -> "Flip vertical"
+        else -> "Unknown"
+    }
+}

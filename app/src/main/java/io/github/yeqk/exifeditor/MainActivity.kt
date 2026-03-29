@@ -4,44 +4,57 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.runtime.remember
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewmodel.compose.viewModel
+import io.github.yeqk.exifeditor.data.AndroidFolderTreeScanner
+import io.github.yeqk.exifeditor.data.AndroidMetadataReader
+import io.github.yeqk.exifeditor.data.AndroidMetadataWriter
+import io.github.yeqk.exifeditor.data.SyncCaptureDateToolOperation
+import io.github.yeqk.exifeditor.ui.EXIFEditorApp
+import io.github.yeqk.exifeditor.ui.inspect.InspectEditViewModel
 import io.github.yeqk.exifeditor.ui.theme.EXIFEditorTheme
+import io.github.yeqk.exifeditor.ui.tools.ToolsViewModel
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            EXIFEditorTheme {
-                Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
-                    Greeting(
-                        name = "Android",
-                        modifier = Modifier.padding(innerPadding)
-                    )
-                }
+            val appContext = applicationContext
+            val metadataReader = remember(appContext) { AndroidMetadataReader(appContext) }
+            val metadataWriter = remember(appContext) { AndroidMetadataWriter(appContext) }
+            val folderTreeScanner = remember(appContext) { AndroidFolderTreeScanner(appContext) }
+            val syncCaptureDateTool = remember(appContext, metadataWriter) {
+                SyncCaptureDateToolOperation(appContext, metadataWriter)
+            }
+
+            val inspectEditViewModel: InspectEditViewModel = viewModel(
+                factory = simpleViewModelFactory {
+                    InspectEditViewModel(metadataReader, metadataWriter)
+                },
+            )
+            val toolsViewModel: ToolsViewModel = viewModel(
+                factory = simpleViewModelFactory {
+                    ToolsViewModel(folderTreeScanner, syncCaptureDateTool)
+                },
+            )
+
+            EXIFEditorTheme(dynamicColor = false) {
+                EXIFEditorApp(
+                    inspectEditViewModel = inspectEditViewModel,
+                    toolsViewModel = toolsViewModel,
+                )
             }
         }
     }
 }
 
-@Composable
-fun Greeting(name: String, modifier: Modifier = Modifier) {
-    Text(
-        text = "Hello $name!",
-        modifier = modifier
-    )
-}
-
-@Preview(showBackground = true)
-@Composable
-fun GreetingPreview() {
-    EXIFEditorTheme {
-        Greeting("Android")
+private fun <T : ViewModel> simpleViewModelFactory(create: () -> T): ViewModelProvider.Factory {
+    return object : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <VM : ViewModel> create(modelClass: Class<VM>): VM = create() as VM
     }
 }
+

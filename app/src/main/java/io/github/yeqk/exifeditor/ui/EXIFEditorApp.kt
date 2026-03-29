@@ -1,0 +1,1254 @@
+package io.github.yeqk.exifeditor.ui
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Build
+import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Movie
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import io.github.yeqk.exifeditor.domain.model.AppTab
+import io.github.yeqk.exifeditor.domain.model.EditableMetadataDraft
+import io.github.yeqk.exifeditor.domain.model.FolderSelection
+import io.github.yeqk.exifeditor.domain.model.MediaKind
+import io.github.yeqk.exifeditor.domain.model.MetadataEntry
+import io.github.yeqk.exifeditor.domain.model.MetadataGroup
+import io.github.yeqk.exifeditor.domain.model.MetadataReadResult
+import io.github.yeqk.exifeditor.domain.model.ToolCatalog
+import io.github.yeqk.exifeditor.domain.model.ToolPreviewRow
+import io.github.yeqk.exifeditor.domain.model.ToolPreviewStatus
+import io.github.yeqk.exifeditor.domain.model.ToolRunSummary
+import io.github.yeqk.exifeditor.ui.inspect.InspectEditUiState
+import io.github.yeqk.exifeditor.ui.inspect.InspectEditViewModel
+import io.github.yeqk.exifeditor.ui.tools.DateSyncToolUiState
+import io.github.yeqk.exifeditor.ui.tools.ToolsViewModel
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun EXIFEditorApp(
+    inspectEditViewModel: InspectEditViewModel,
+    toolsViewModel: ToolsViewModel,
+) {
+    val context = LocalContext.current
+    val snackbarHostState = remember { SnackbarHostState() }
+    var currentTab by rememberSaveable { mutableStateOf(AppTab.INSPECT) }
+    var showOverflow by remember { mutableStateOf(false) }
+    var showAboutDialog by remember { mutableStateOf(false) }
+
+    val inspectState = inspectEditViewModel.uiState
+    val selectedTool = toolsViewModel.selectedTool
+
+    val documentPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        val intent = result.data ?: return@rememberLauncherForActivityResult
+        val uri = intent.data ?: return@rememberLauncherForActivityResult
+        persistUriPermission(context, uri, intent.flags)
+        inspectEditViewModel.openTarget(uri)
+    }
+
+    val treePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        val intent = result.data ?: return@rememberLauncherForActivityResult
+        val uri = intent.data ?: return@rememberLauncherForActivityResult
+        persistUriPermission(context, uri, intent.flags)
+        toolsViewModel.setFolder(
+            uri = uri,
+            label = buildFolderLabel(context, uri),
+        )
+    }
+
+    LaunchedEffect(inspectEditViewModel.message) {
+        inspectEditViewModel.message?.let {
+            snackbarHostState.showSnackbar(it)
+            inspectEditViewModel.dismissMessage()
+        }
+    }
+
+    LaunchedEffect(toolsViewModel.message) {
+        toolsViewModel.message?.let {
+            snackbarHostState.showSnackbar(it)
+            toolsViewModel.dismissMessage()
+        }
+    }
+
+    val title = when {
+        currentTab == AppTab.TOOLS && selectedTool != null -> selectedTool.title
+        else -> currentTab.title
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        MaterialTheme.colorScheme.surfaceContainerLowest,
+                        MaterialTheme.colorScheme.surface,
+                        MaterialTheme.colorScheme.surfaceContainerLow,
+                    ),
+                ),
+            ),
+    ) {
+        Scaffold(
+            containerColor = Color.Transparent,
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            topBar = {
+                TopAppBar(
+                    title = { Text(title) },
+                    navigationIcon = {
+                        if (currentTab == AppTab.TOOLS && selectedTool != null) {
+                            IconButton(onClick = { toolsViewModel.closeTool() }) {
+                                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
+                            }
+                        }
+                    },
+                    actions = {
+                        Box {
+                            IconButton(onClick = { showOverflow = true }) {
+                                Icon(Icons.Outlined.MoreVert, contentDescription = "More")
+                            }
+                            DropdownMenu(
+                                expanded = showOverflow,
+                                onDismissRequest = { showOverflow = false },
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("About") },
+                                    leadingIcon = { Icon(Icons.Outlined.Info, contentDescription = null) },
+                                    onClick = {
+                                        showOverflow = false
+                                        showAboutDialog = true
+                                    },
+                                )
+                            }
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                    ),
+                )
+            },
+            bottomBar = {
+                NavigationBar {
+                    NavigationBarItem(
+                        selected = currentTab == AppTab.INSPECT,
+                        onClick = { currentTab = AppTab.INSPECT },
+                        icon = { Icon(Icons.Outlined.Image, contentDescription = null) },
+                        label = { Text(AppTab.INSPECT.label) },
+                    )
+                    NavigationBarItem(
+                        selected = currentTab == AppTab.TOOLS,
+                        onClick = { currentTab = AppTab.TOOLS },
+                        icon = { Icon(Icons.Outlined.Build, contentDescription = null) },
+                        label = { Text(AppTab.TOOLS.label) },
+                    )
+                }
+            },
+        ) { innerPadding ->
+            when (currentTab) {
+                AppTab.INSPECT -> InspectEditScreen(
+                    modifier = Modifier.padding(innerPadding),
+                    uiState = inspectState,
+                    onOpenDocument = { documentPicker.launch(createOpenDocumentIntent()) },
+                    onResetDraft = inspectEditViewModel::resetDraft,
+                    onSaveChanges = inspectEditViewModel::saveChanges,
+                    onDiscardConfirmed = inspectEditViewModel::confirmDiscardAndOpenPending,
+                    onDiscardDismissed = inspectEditViewModel::dismissDiscardDialog,
+                    onDraftChanged = inspectEditViewModel::updateDraft,
+                )
+
+                AppTab.TOOLS -> ToolsScreen(
+                    modifier = Modifier.padding(innerPadding),
+                    toolsViewModel = toolsViewModel,
+                    onChooseFolder = { treePicker.launch(createOpenTreeIntent()) },
+                )
+            }
+        }
+    }
+
+    if (showAboutDialog) {
+        AlertDialog(
+            onDismissRequest = { showAboutDialog = false },
+            confirmButton = {
+                TextButton(onClick = { showAboutDialog = false }) {
+                    Text("Close")
+                }
+            },
+            title = { Text("About EXIF Editor") },
+            text = {
+                Text(
+                    "EXIF Editor is a local-first metadata viewer and editor for images and videos. " +
+                        "This version supports image EXIF editing, video inspection, and a folder tool " +
+                        "for previewing and applying capture-date fixes.",
+                )
+            },
+        )
+    }
+}
+
+@Composable
+private fun InspectEditScreen(
+    modifier: Modifier = Modifier,
+    uiState: InspectEditUiState,
+    onOpenDocument: () -> Unit,
+    onResetDraft: () -> Unit,
+    onSaveChanges: () -> Unit,
+    onDiscardConfirmed: () -> Unit,
+    onDiscardDismissed: () -> Unit,
+    onDraftChanged: ((EditableMetadataDraft) -> EditableMetadataDraft) -> Unit,
+) {
+    when (uiState) {
+        InspectEditUiState.Empty -> EmptyInspectScreen(modifier, onOpenDocument)
+        InspectEditUiState.Loading -> LoadingScreen(modifier)
+        is InspectEditUiState.Error -> ErrorScreen(
+            modifier = modifier,
+            title = "Unable to read file",
+            message = uiState.message,
+            actionLabel = "Open another file",
+            onAction = onOpenDocument,
+        )
+
+        is InspectEditUiState.Loaded -> {
+            if (uiState.showDiscardDialog) {
+                AlertDialog(
+                    onDismissRequest = onDiscardDismissed,
+                    confirmButton = {
+                        Button(onClick = onDiscardConfirmed) {
+                            Text("Discard edits")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = onDiscardDismissed) {
+                            Text("Keep editing")
+                        }
+                    },
+                    title = { Text("Discard unsaved changes?") },
+                    text = { Text("Opening another file will lose your current edits.") },
+                )
+            }
+            LoadedInspectScreen(
+                modifier = modifier,
+                state = uiState,
+                onOpenDocument = onOpenDocument,
+                onResetDraft = onResetDraft,
+                onSaveChanges = onSaveChanges,
+                onDraftChanged = onDraftChanged,
+            )
+        }
+    }
+}
+
+@Composable
+private fun EmptyInspectScreen(
+    modifier: Modifier,
+    onOpenDocument: () -> Unit,
+) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(20.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Image,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(32.dp),
+                )
+                Text(
+                    text = "Inspect one file at a time",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "Open an image or video to preview metadata, edit supported EXIF fields, and save changes when the file is writable.",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Button(onClick = onOpenDocument) {
+                    Text("Open image or video")
+                }
+                Text(
+                    text = "Images can be edited when the format and document provider support writes. Videos are view-only in this version.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LoadedInspectScreen(
+    modifier: Modifier,
+    state: InspectEditUiState.Loaded,
+    onOpenDocument: () -> Unit,
+    onResetDraft: () -> Unit,
+    onSaveChanges: () -> Unit,
+    onDraftChanged: ((EditableMetadataDraft) -> EditableMetadataDraft) -> Unit,
+) {
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            PreviewHeaderCard(result = state.result, onOpenDocument = onOpenDocument)
+        }
+        item {
+            QuickFactsCard(result = state.result)
+        }
+        state.result.supportMessage?.let { supportMessage ->
+            item { MessageCard(message = supportMessage) }
+        }
+        MetadataGroup.entries.forEach { group ->
+            val entries = state.result.sections[group].orEmpty()
+            if (entries.isNotEmpty()) {
+                item {
+                    MetadataSectionCard(title = group.title, entries = entries)
+                }
+            }
+        }
+        if (state.result.draft != null) {
+            item {
+                EditableMetadataCard(
+                    draft = state.draft,
+                    isEditable = state.result.isEditable,
+                    canSave = state.canSave,
+                    isSaving = state.isSaving,
+                    onResetDraft = onResetDraft,
+                    onSaveChanges = onSaveChanges,
+                    onDraftChanged = onDraftChanged,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PreviewHeaderCard(
+    result: MetadataReadResult,
+    onOpenDocument: () -> Unit,
+) {
+    ElevatedCard {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (result.target.mediaKind == MediaKind.IMAGE) {
+                    AsyncImage(
+                        model = result.target.uri,
+                        contentDescription = null,
+                        modifier = Modifier
+                            .size(88.dp)
+                            .clip(RoundedCornerShape(20.dp)),
+                        contentScale = ContentScale.Crop,
+                    )
+                } else {
+                    Surface(
+                        modifier = Modifier.size(88.dp),
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text("VIDEO", style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = result.target.displayName,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    StatusChip(label = result.statusLabel)
+                    Text(
+                        text = buildList {
+                            result.target.mimeType?.let(::add)
+                            result.target.sizeBytes?.let { add(formatSize(it)) }
+                            result.target.lastModified?.let { add(formatDate(it)) }
+                        }.joinToString(" | "),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            OutlinedButton(onClick = onOpenDocument) {
+                Text("Open another file")
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickFactsCard(result: MetadataReadResult) {
+    ElevatedCard {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = "Quick facts",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            StatRow(
+                leftLabel = "Capture time",
+                leftValue = result.summary.captureDate ?: "Unavailable",
+                rightLabel = "Dimensions",
+                rightValue = result.summary.dimensions ?: "Unavailable",
+            )
+            StatRow(
+                leftLabel = if (result.target.mediaKind == MediaKind.VIDEO) "Embedded date" else "UTC offset",
+                leftValue = if (result.target.mediaKind == MediaKind.VIDEO) {
+                    result.summary.captureDate ?: "Unavailable"
+                } else {
+                    result.summary.captureOffset ?: "Unavailable"
+                },
+                rightLabel = if (result.target.mediaKind == MediaKind.VIDEO) "Duration" else "Orientation",
+                rightValue = result.summary.orientationOrDuration ?: "Unavailable",
+            )
+            if (result.target.mediaKind == MediaKind.IMAGE) {
+                StatRow(
+                    leftLabel = "GPS",
+                    leftValue = result.summary.gps ?: "Unavailable",
+                    rightLabel = "Write access",
+                    rightValue = if (result.isEditable) "Writable" else "Read-only",
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MetadataSectionCard(
+    title: String,
+    entries: List<MetadataEntry>,
+) {
+    ElevatedCard {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            entries.forEach { entry ->
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = entry.label,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = entry.value,
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EditableMetadataCard(
+    draft: EditableMetadataDraft,
+    isEditable: Boolean,
+    canSave: Boolean,
+    isSaving: Boolean,
+    onResetDraft: () -> Unit,
+    onSaveChanges: () -> Unit,
+    onDraftChanged: ((EditableMetadataDraft) -> EditableMetadataDraft) -> Unit,
+) {
+    ElevatedCard {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = "Editable metadata",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = "Dates use EXIF format: YYYY:MM:DD HH:MM:SS",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            MetadataTextField(
+                label = "DateTimeOriginal",
+                value = draft.dateTimeOriginal,
+                enabled = isEditable && !isSaving,
+                onValueChanged = { value -> onDraftChanged { it.copy(dateTimeOriginal = value) } },
+            )
+            MetadataTextField(
+                label = "DateTimeDigitized",
+                value = draft.dateTimeDigitized,
+                enabled = isEditable && !isSaving,
+                onValueChanged = { value -> onDraftChanged { it.copy(dateTimeDigitized = value) } },
+            )
+            MetadataTextField(
+                label = "Make",
+                value = draft.make,
+                enabled = isEditable && !isSaving,
+                onValueChanged = { value -> onDraftChanged { it.copy(make = value) } },
+            )
+            MetadataTextField(
+                label = "Model",
+                value = draft.model,
+                enabled = isEditable && !isSaving,
+                onValueChanged = { value -> onDraftChanged { it.copy(model = value) } },
+            )
+            MetadataTextField(
+                label = "Lens",
+                value = draft.lensModel,
+                enabled = isEditable && !isSaving,
+                onValueChanged = { value -> onDraftChanged { it.copy(lensModel = value) } },
+            )
+            MetadataTextField(
+                label = "Description",
+                value = draft.imageDescription,
+                enabled = isEditable && !isSaving,
+                onValueChanged = { value -> onDraftChanged { it.copy(imageDescription = value) } },
+            )
+            MetadataTextField(
+                label = "Artist",
+                value = draft.artist,
+                enabled = isEditable && !isSaving,
+                onValueChanged = { value -> onDraftChanged { it.copy(artist = value) } },
+            )
+            MetadataTextField(
+                label = "Copyright",
+                value = draft.copyright,
+                enabled = isEditable && !isSaving,
+                onValueChanged = { value -> onDraftChanged { it.copy(copyright = value) } },
+            )
+            if (!draft.isValid()) {
+                Text(
+                    text = "One or more EXIF date fields are invalid.",
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onResetDraft,
+                    enabled = isEditable && !isSaving,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Reset")
+                }
+                Button(
+                    onClick = onSaveChanges,
+                    enabled = canSave,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    if (isSaving) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                        )
+                    } else {
+                        Text("Save changes")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MetadataTextField(
+    label: String,
+    value: String,
+    enabled: Boolean,
+    onValueChanged: (String) -> Unit,
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChanged,
+        modifier = Modifier.fillMaxWidth(),
+        enabled = enabled,
+        label = { Text(label) },
+        singleLine = true,
+    )
+}
+
+@Composable
+private fun MessageCard(message: String) {
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
+        ),
+    ) {
+        Text(
+            text = message,
+            modifier = Modifier.padding(18.dp),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSecondaryContainer,
+        )
+    }
+}
+
+@Composable
+private fun ErrorScreen(
+    modifier: Modifier,
+    title: String,
+    message: String,
+    actionLabel: String,
+    onAction: () -> Unit,
+) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(20.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        ElevatedCard {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Button(onClick = onAction) {
+                    Text(actionLabel)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LoadingScreen(modifier: Modifier) {
+    Box(
+        modifier = modifier.fillMaxSize(),
+        contentAlignment = Alignment.Center,
+    ) {
+        CircularProgressIndicator()
+    }
+}
+
+@Composable
+private fun StatusChip(label: String) {
+    AssistChip(
+        onClick = {},
+        enabled = false,
+        label = { Text(label) },
+    )
+}
+
+@Composable
+private fun StatRow(
+    leftLabel: String,
+    leftValue: String,
+    rightLabel: String,
+    rightValue: String,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        StatCell(leftLabel, leftValue, Modifier.weight(1f))
+        StatCell(rightLabel, rightValue, Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun StatCell(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.55f),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodyLarge,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ToolsScreen(
+    modifier: Modifier = Modifier,
+    toolsViewModel: ToolsViewModel,
+    onChooseFolder: () -> Unit,
+) {
+    val selectedToolId = toolsViewModel.selectedTool?.id
+    val dateSyncState = toolsViewModel.dateSyncState
+
+    if (dateSyncState.showApplyConfirmation) {
+        AlertDialog(
+            onDismissRequest = toolsViewModel::dismissApplyDialog,
+            confirmButton = {
+                Button(onClick = toolsViewModel::confirmApply) {
+                    Text("Apply changes")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = toolsViewModel::dismissApplyDialog) {
+                    Text("Cancel")
+                }
+            },
+            title = { Text("Apply metadata changes?") },
+            text = {
+                Text(
+                    "This will update DateTimeOriginal and DateTimeDigitized in place for " +
+                        "${dateSyncState.rows.count { it.status == ToolPreviewStatus.WILL_CHANGE }} image file(s).",
+                )
+            },
+        )
+    }
+
+    if (selectedToolId == ToolCatalog.syncCaptureDate.id) {
+        DateSyncToolScreen(
+            modifier = modifier,
+            state = dateSyncState,
+            onChooseFolder = onChooseFolder,
+            onRecursiveChanged = toolsViewModel::setRecursive,
+            onIncludeImagesChanged = toolsViewModel::setIncludeImages,
+            onIncludeVideosChanged = toolsViewModel::setIncludeVideos,
+            onRunDryRun = toolsViewModel::runDryRun,
+            onApplyRequested = toolsViewModel::requestApply,
+        )
+    } else {
+        ToolsHubScreen(
+            modifier = modifier,
+            onOpenTool = { toolsViewModel.openTool(ToolCatalog.syncCaptureDate.id) },
+        )
+    }
+}
+
+@Composable
+private fun ToolsHubScreen(
+    modifier: Modifier,
+    onOpenTool: () -> Unit,
+) {
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            ElevatedCard {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = "Specialized metadata tools",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "This area holds folder-based utilities and future metadata workflows. Start with a dry run, review the proposed changes, then apply them only when you are satisfied.",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+        item {
+            ElevatedCard {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.tertiaryContainer,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.FolderOpen,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                modifier = Modifier.padding(12.dp),
+                            )
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = ToolCatalog.syncCaptureDate.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = ToolCatalog.syncCaptureDate.description,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    Button(onClick = onOpenTool) {
+                        Text("Open tool")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DateSyncToolScreen(
+    modifier: Modifier,
+    state: DateSyncToolUiState,
+    onChooseFolder: () -> Unit,
+    onRecursiveChanged: (Boolean) -> Unit,
+    onIncludeImagesChanged: (Boolean) -> Unit,
+    onIncludeVideosChanged: (Boolean) -> Unit,
+    onRunDryRun: () -> Unit,
+    onApplyRequested: () -> Unit,
+) {
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            ElevatedCard {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = "Sync capture date from file modified date",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "Scan a folder, compare each file's capture date with its last modified time, then dry run before applying in-place EXIF updates.",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+        item {
+            FolderSelectionCard(
+                folderSelection = state.folderSelection,
+                onChooseFolder = onChooseFolder,
+                recursive = state.config.recursive,
+                onRecursiveChanged = onRecursiveChanged,
+            )
+        }
+        item {
+            FiltersCard(
+                includeImages = state.config.includeImages,
+                includeVideos = state.config.includeVideos,
+                onIncludeImagesChanged = onIncludeImagesChanged,
+                onIncludeVideosChanged = onIncludeVideosChanged,
+            )
+        }
+        item {
+            RunModeCard(
+                canApply = state.canApply,
+                isRunning = state.isRunning,
+                onRunDryRun = onRunDryRun,
+                onApplyRequested = onApplyRequested,
+            )
+        }
+        state.summary?.let { summary ->
+            item { SummaryCard(summary) }
+        }
+        if (state.rows.isNotEmpty()) {
+            items(state.rows, key = { it.target.uri.toString() }) { row ->
+                PreviewRowCard(row)
+            }
+        } else {
+            item { MessageCard("Choose a folder and run a dry run to preview changes.") }
+        }
+    }
+}
+
+@Composable
+private fun FolderSelectionCard(
+    folderSelection: FolderSelection?,
+    onChooseFolder: () -> Unit,
+    recursive: Boolean,
+    onRecursiveChanged: (Boolean) -> Unit,
+) {
+    ElevatedCard {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = "Folder selection",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = folderSelection?.label ?: "No folder selected yet.",
+                style = MaterialTheme.typography.bodyLarge,
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Switch(
+                    checked = recursive,
+                    onCheckedChange = onRecursiveChanged,
+                )
+                Column {
+                    Text("Recursive scan")
+                    Text(
+                        text = "Include nested folders when scanning.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Button(onClick = onChooseFolder) {
+                Text("Choose folder")
+            }
+        }
+    }
+}
+
+@Composable
+private fun FiltersCard(
+    includeImages: Boolean,
+    includeVideos: Boolean,
+    onIncludeImagesChanged: (Boolean) -> Unit,
+    onIncludeVideosChanged: (Boolean) -> Unit,
+) {
+    ElevatedCard {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = "Media filters",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Checkbox(
+                    checked = includeImages,
+                    onCheckedChange = onIncludeImagesChanged,
+                )
+                Text("Images")
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Checkbox(
+                    checked = includeVideos,
+                    onCheckedChange = onIncludeVideosChanged,
+                )
+                Text("Videos")
+            }
+        }
+    }
+}
+
+@Composable
+private fun RunModeCard(
+    canApply: Boolean,
+    isRunning: Boolean,
+    onRunDryRun: () -> Unit,
+    onApplyRequested: () -> Unit,
+) {
+    ElevatedCard {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = "Run mode",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = "Dry run previews changes without writing. Apply changes is unlocked only after a fresh dry run for the current folder and filters.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Button(
+                    onClick = onRunDryRun,
+                    enabled = !isRunning,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    if (isRunning) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                        )
+                    } else {
+                        Text("Run dry run")
+                    }
+                }
+                OutlinedButton(
+                    onClick = onApplyRequested,
+                    enabled = canApply && !isRunning,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Apply changes")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SummaryCard(summary: ToolRunSummary) {
+    ElevatedCard {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = "Results summary",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            StatRow("Scanned", summary.scannedCount.toString(), "Eligible", summary.eligibleCount.toString())
+            StatRow("Will change", summary.willChangeCount.toString(), "No change", summary.noChangeCount.toString())
+            StatRow("Unsupported", summary.unsupportedCount.toString(), "Errors", summary.errorCount.toString())
+        }
+    }
+}
+
+@Composable
+private fun PreviewRowCard(row: ToolPreviewRow) {
+    ElevatedCard {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (row.target.mediaKind == MediaKind.IMAGE) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.secondaryContainer
+                    },
+                ) {
+                    Icon(
+                        imageVector = if (row.target.mediaKind == MediaKind.IMAGE) {
+                            Icons.Outlined.Image
+                        } else {
+                            Icons.Outlined.Movie
+                        },
+                        contentDescription = null,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = row.target.displayName,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    StatusChip(row.status.label)
+                }
+            }
+            PreviewValueLine("Current capture date", row.currentValue ?: "Unavailable")
+            PreviewValueLine("Last modified", row.lastModifiedValue ?: "Unavailable")
+            PreviewValueLine("Proposed value", row.proposedValue ?: "Unavailable")
+            row.message?.let {
+                Text(
+                    text = it,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PreviewValueLine(label: String, value: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyLarge,
+        )
+    }
+}
+
+private fun createOpenDocumentIntent(): Intent {
+    return Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+        addCategory(Intent.CATEGORY_OPENABLE)
+        type = "*/*"
+        putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/*", "video/*"))
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+    }
+}
+
+private fun createOpenTreeIntent(): Intent {
+    return Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        addFlags(Intent.FLAG_GRANT_PREFIX_URI_PERMISSION)
+    }
+}
+
+private fun persistUriPermission(context: Context, uri: Uri, flags: Int) {
+    val persistableFlags = flags and
+        (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+    if (persistableFlags == 0) return
+    runCatching {
+        context.contentResolver.takePersistableUriPermission(uri, persistableFlags)
+    }
+}
+
+private fun buildFolderLabel(context: Context, uri: Uri): String {
+    val documentName = androidx.documentfile.provider.DocumentFile.fromTreeUri(context, uri)?.name
+    return documentName ?: uri.lastPathSegment ?: "Selected folder"
+}
+
+private fun formatDate(epochMillis: Long): String {
+    return DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.US)
+        .format(Instant.ofEpochMilli(epochMillis).atZone(ZoneId.systemDefault()))
+}
+
+private fun formatSize(sizeBytes: Long): String {
+    val kb = sizeBytes / 1024.0
+    return when {
+        kb < 1024 -> String.format(Locale.US, "%.1f KB", kb)
+        else -> String.format(Locale.US, "%.1f MB", kb / 1024.0)
+    }
+}
