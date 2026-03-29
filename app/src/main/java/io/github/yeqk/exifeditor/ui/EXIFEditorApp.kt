@@ -6,6 +6,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,6 +27,7 @@ import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Movie
+import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -37,6 +39,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -44,6 +47,7 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -63,6 +67,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -84,6 +89,7 @@ import io.github.yeqk.exifeditor.domain.model.ToolPreviewStatus
 import io.github.yeqk.exifeditor.domain.model.ToolRunSummary
 import io.github.yeqk.exifeditor.ui.inspect.InspectEditUiState
 import io.github.yeqk.exifeditor.ui.inspect.InspectEditViewModel
+import io.github.yeqk.exifeditor.ui.theme.ThemeMode
 import io.github.yeqk.exifeditor.ui.tools.DateSyncToolUiState
 import io.github.yeqk.exifeditor.ui.tools.ToolsViewModel
 import java.time.Instant
@@ -96,12 +102,15 @@ import java.util.Locale
 fun EXIFEditorApp(
     inspectEditViewModel: InspectEditViewModel,
     toolsViewModel: ToolsViewModel,
+    themeMode: ThemeMode,
+    onThemeModeChange: (ThemeMode) -> Unit,
 ) {
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     var currentTab by rememberSaveable { mutableStateOf(AppTab.INSPECT) }
     var showOverflow by remember { mutableStateOf(false) }
     var showAboutDialog by remember { mutableStateOf(false) }
+    var showAppearanceDialog by remember { mutableStateOf(false) }
 
     val inspectState = inspectEditViewModel.uiState
     val selectedTool = toolsViewModel.selectedTool
@@ -182,6 +191,14 @@ fun EXIFEditorApp(
                                 onDismissRequest = { showOverflow = false },
                             ) {
                                 DropdownMenuItem(
+                                    text = { Text("Appearance") },
+                                    leadingIcon = { Icon(Icons.Outlined.Palette, contentDescription = null) },
+                                    onClick = {
+                                        showOverflow = false
+                                        showAppearanceDialog = true
+                                    },
+                                )
+                                DropdownMenuItem(
                                     text = { Text("About") },
                                     leadingIcon = { Icon(Icons.Outlined.Info, contentDescription = null) },
                                     onClick = {
@@ -250,6 +267,44 @@ fun EXIFEditorApp(
                         "This version supports image EXIF editing, video inspection, and a folder tool " +
                         "for previewing and applying capture-date fixes.",
                 )
+            },
+        )
+    }
+
+    if (showAppearanceDialog) {
+        AlertDialog(
+            onDismissRequest = { showAppearanceDialog = false },
+            confirmButton = {
+                TextButton(onClick = { showAppearanceDialog = false }) {
+                    Text("Done")
+                }
+            },
+            title = { Text("Appearance") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ThemeMode.entries.forEach { option ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable {
+                                    onThemeModeChange(option)
+                                }
+                                .padding(horizontal = 6.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            RadioButton(
+                                selected = themeMode == option,
+                                onClick = { onThemeModeChange(option) },
+                            )
+                            Text(
+                                text = option.label,
+                                style = MaterialTheme.typography.bodyLarge,
+                            )
+                        }
+                    }
+                }
             },
         )
     }
@@ -369,9 +424,6 @@ private fun LoadedInspectScreen(
         item {
             PreviewHeaderCard(result = state.result, onOpenDocument = onOpenDocument)
         }
-        item {
-            QuickFactsCard(result = state.result)
-        }
         state.result.supportMessage?.let { supportMessage ->
             item { MessageCard(message = supportMessage) }
         }
@@ -465,46 +517,6 @@ private fun PreviewHeaderCard(
 }
 
 @Composable
-private fun QuickFactsCard(result: MetadataReadResult) {
-    ElevatedCard {
-        Column(
-            modifier = Modifier.padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text(
-                text = "Quick facts",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-            )
-            StatRow(
-                leftLabel = "Capture time",
-                leftValue = result.summary.captureDate ?: "Unavailable",
-                rightLabel = "Dimensions",
-                rightValue = result.summary.dimensions ?: "Unavailable",
-            )
-            StatRow(
-                leftLabel = if (result.target.mediaKind == MediaKind.VIDEO) "Embedded date" else "UTC offset",
-                leftValue = if (result.target.mediaKind == MediaKind.VIDEO) {
-                    result.summary.captureDate ?: "Unavailable"
-                } else {
-                    result.summary.captureOffset ?: "Unavailable"
-                },
-                rightLabel = if (result.target.mediaKind == MediaKind.VIDEO) "Duration" else "Orientation",
-                rightValue = result.summary.orientationOrDuration ?: "Unavailable",
-            )
-            if (result.target.mediaKind == MediaKind.IMAGE) {
-                StatRow(
-                    leftLabel = "GPS",
-                    leftValue = result.summary.gps ?: "Unavailable",
-                    rightLabel = "Write access",
-                    rightValue = if (result.isEditable) "Writable" else "Read-only",
-                )
-            }
-        }
-    }
-}
-
-@Composable
 private fun MetadataSectionCard(
     title: String,
     entries: List<MetadataEntry>,
@@ -519,17 +531,24 @@ private fun MetadataSectionCard(
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
             )
-            entries.forEach { entry ->
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = entry.label,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        text = entry.value,
-                        style = MaterialTheme.typography.bodyLarge,
-                    )
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.75f),
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    entries.forEachIndexed { index, entry ->
+                        if (index > 0) {
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
+                            )
+                        }
+                        MetadataDetailRow(
+                            label = entry.label,
+                            value = entry.value,
+                            valueEmphasis = entry.isEditable,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        )
+                    }
                 }
             }
         }
@@ -1193,7 +1212,24 @@ private fun PreviewRowCard(row: ToolPreviewRow) {
 
 @Composable
 private fun PreviewValueLine(label: String, value: String) {
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    MetadataInspectorRow(
+        label = label,
+        value = value,
+        modifier = Modifier.fillMaxWidth(),
+    )
+}
+
+@Composable
+private fun MetadataDetailRow(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+    valueEmphasis: Boolean = false,
+) {
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelLarge,
@@ -1201,7 +1237,45 @@ private fun PreviewValueLine(label: String, value: String) {
         )
         Text(
             text = value,
-            style = MaterialTheme.typography.bodyLarge,
+            style = if (valueEmphasis) {
+                MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium)
+            } else {
+                MaterialTheme.typography.bodyLarge
+            },
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+    }
+}
+
+@Composable
+private fun MetadataInspectorRow(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+    valueEmphasis: Boolean = false,
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Text(
+            text = label,
+            modifier = Modifier.weight(0.34f),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            textAlign = TextAlign.Start,
+        )
+        Text(
+            text = value,
+            modifier = Modifier.weight(0.66f),
+            style = if (valueEmphasis) {
+                MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium)
+            } else {
+                MaterialTheme.typography.bodyLarge
+            },
+            color = MaterialTheme.colorScheme.onSurface,
         )
     }
 }
