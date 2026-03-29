@@ -22,6 +22,7 @@ data class MediaTarget(
     val sizeBytes: Long?,
     val canWrite: Boolean,
     val isWriteSupportedImage: Boolean,
+    val isWriteSupportedVideo: Boolean,
 )
 
 enum class MetadataGroup(val title: String) {
@@ -52,13 +53,15 @@ data class MediaSummary(
 data class EditableMetadataDraft(
     val dateTimeOriginal: String = "",
     val dateTimeDigitized: String = "",
+    val videoCreationTime: String = "",
+    val videoModificationTime: String = "",
     val imageDescription: String = "",
     val artist: String = "",
     val copyright: String = "",
     val userComment: String = "",
 ) {
     fun isValid(): Boolean {
-        return listOf(dateTimeOriginal, dateTimeDigitized)
+        return listOf(dateTimeOriginal, dateTimeDigitized, videoCreationTime, videoModificationTime)
             .filter { it.isNotBlank() }
             .all { ExifDateTimeFormatter.isValid(it) }
     }

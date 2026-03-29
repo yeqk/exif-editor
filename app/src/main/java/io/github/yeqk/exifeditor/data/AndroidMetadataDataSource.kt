@@ -6,6 +6,12 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
 import androidx.exifinterface.media.ExifInterface
+import com.coremedia.iso.IsoFile
+import com.coremedia.iso.boxes.MediaHeaderBox
+import com.coremedia.iso.boxes.MovieHeaderBox
+import com.coremedia.iso.boxes.TrackHeaderBox
+import com.googlecode.mp4parser.FileDataSourceImpl
+import com.googlecode.mp4parser.util.Path
 import io.github.yeqk.exifeditor.domain.model.DateSyncPlanner
 import io.github.yeqk.exifeditor.domain.model.EditableMetadataDraft
 import io.github.yeqk.exifeditor.domain.model.ExifDateTimeFormatter
@@ -28,11 +34,18 @@ import io.github.yeqk.exifeditor.domain.model.ToolRunSummary
 import io.github.yeqk.exifeditor.domain.model.WriteResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.IOException
+import java.time.ZoneId
+import java.util.Date
 import java.util.Locale
 
 private val writableMimeTypes = setOf("image/jpeg", "image/png", "image/webp")
 private val writableExtensions = setOf("jpg", "jpeg", "png", "webp")
+private val writableVideoMimeTypes = setOf("video/mp4", "video/quicktime", "video/3gpp", "video/3gpp2")
+private val writableVideoExtensions = setOf("mp4", "m4v", "mov", "qt", "3gp", "3g2")
 
 class AndroidMetadataReader(private val context: Context) : MetadataReader {
     private val resolver: ContentResolver = context.contentResolver
@@ -173,9 +186,17 @@ class AndroidMetadataReader(private val context: Context) : MetadataReader {
             val height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
             val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
             val date = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DATE)
+            val embeddedTimes = readSupportedVideoTimestamps(resolver, target)
+            val editable = target.canWrite && target.isWriteSupportedVideo
             val sections = mapOf(
                 MetadataGroup.TIMESTAMPS to listOfNotNull(
-                    date?.let {
+                    embeddedTimes?.creationTime?.let {
+                        MetadataEntry("videoCreationTime", "Embedded Creation Time", it, editable, MetadataGroup.TIMESTAMPS)
+                    },
+                    embeddedTimes?.modificationTime?.let {
+                        MetadataEntry("videoModificationTime", "Embedded Modification Time", it, editable, MetadataGroup.TIMESTAMPS)
+                    },
+                    date?.takeIf { embeddedTimes == null }?.let {
                         MetadataEntry("date", "Embedded Date", it, false, MetadataGroup.TIMESTAMPS)
                     },
                 ),
@@ -203,17 +224,28 @@ class AndroidMetadataReader(private val context: Context) : MetadataReader {
             MetadataReadResult(
                 target = target,
                 summary = MediaSummary(
-                    captureDate = date,
+                    captureDate = embeddedTimes?.creationTime ?: date,
                     captureOffset = null,
                     dimensions = if (width != null && height != null) "${width} x ${height}" else null,
                     gps = null,
                     orientationOrDuration = durationMs?.let(::formatDuration),
                 ),
                 sections = sections,
-                draft = null,
-                isEditable = false,
-                statusLabel = "Preview-only video",
-                supportMessage = "Video metadata editing is planned for a future version.",
+                draft = EditableMetadataDraft(
+                    videoCreationTime = embeddedTimes?.creationTime.orEmpty(),
+                    videoModificationTime = embeddedTimes?.modificationTime.orEmpty(),
+                ),
+                isEditable = editable,
+                statusLabel = when {
+                    editable -> "Writable video metadata"
+                    !target.isWriteSupportedVideo -> "Read-only video format"
+                    else -> "Read-only video access"
+                },
+                supportMessage = when {
+                    !target.isWriteSupportedVideo -> "Only MP4, MOV, M4V, and 3GP-style video containers can be edited in v1."
+                    !target.canWrite -> "This video is available in read-only mode."
+                    else -> null
+                },
             )
         } finally {
             retriever.release()
@@ -238,8 +270,20 @@ class AndroidMetadataWriter(private val context: Context) : MetadataWriter {
 
     override suspend fun write(target: MediaTarget, draft: EditableMetadataDraft): WriteResult =
         withContext(Dispatchers.IO) {
+            if (target.mediaKind == MediaKind.VIDEO) {
+                if (!target.isWriteSupportedVideo) {
+                    return@withContext WriteResult(false, "This video container is read-only in v1.")
+                }
+                if (!target.canWrite) {
+                    return@withContext WriteResult(false, "This document is not writable.")
+                }
+                if (!draft.isValid()) {
+                    return@withContext WriteResult(false, "Please fix invalid date values before saving.")
+                }
+                return@withContext writeVideoMetadata(target, draft)
+            }
             if (target.mediaKind != MediaKind.IMAGE) {
-                return@withContext WriteResult(false, "Only image EXIF writing is supported in v1.")
+                return@withContext WriteResult(false, "This file type cannot be edited yet.")
             }
             if (!target.isWriteSupportedImage) {
                 return@withContext WriteResult(false, "This image format is read-only in v1.")
@@ -269,6 +313,68 @@ class AndroidMetadataWriter(private val context: Context) : MetadataWriter {
                 WriteResult(false, "The document provider denied write access.")
             }
         }
+
+    private fun writeVideoMetadata(target: MediaTarget, draft: EditableMetadataDraft): WriteResult {
+        val creationTime = ExifDateTimeFormatter.parseOrNull(draft.videoCreationTime)
+            ?: return WriteResult(false, "Please choose an embedded creation time.")
+        val modificationTime = ExifDateTimeFormatter.parseOrNull(
+            draft.videoModificationTime.ifBlank { draft.videoCreationTime },
+        ) ?: return WriteResult(false, "Please choose an embedded modification time.")
+
+        val sourceTemp = File.createTempFile("video-metadata-src", ".mp4", context.cacheDir)
+        val outputTemp = File.createTempFile("video-metadata-out", ".mp4", context.cacheDir)
+
+        return try {
+            resolver.openInputStream(target.uri)?.use { input ->
+                FileOutputStream(sourceTemp).use { output -> input.copyTo(output) }
+            } ?: return WriteResult(false, "The selected video could not be opened for reading.")
+
+            IsoFile(FileDataSourceImpl(sourceTemp)).use { isoFile ->
+                val movieHeaderBox = Path.getPath<MovieHeaderBox>(isoFile, "moov/mvhd")
+                    ?: return WriteResult(false, "This video container does not expose editable movie timestamps.")
+                val creationDate = creationTime.toVideoDate()
+                val modificationDate = modificationTime.toVideoDate()
+                movieHeaderBox.setCreationTime(creationDate)
+                movieHeaderBox.setModificationTime(modificationDate)
+                Path.getPaths<TrackHeaderBox>(isoFile, "moov/trak/tkhd").forEach { trackHeader ->
+                    trackHeader.setCreationTime(creationDate)
+                    trackHeader.setModificationTime(modificationDate)
+                }
+                Path.getPaths<MediaHeaderBox>(isoFile, "moov/trak/mdia/mdhd").forEach { mediaHeader ->
+                    mediaHeader.setCreationTime(creationDate)
+                    mediaHeader.setModificationTime(modificationDate)
+                }
+                FileOutputStream(outputTemp).channel.use { channel ->
+                    isoFile.getBox(channel)
+                    channel.force(true)
+                }
+            }
+
+            resolver.openFileDescriptor(target.uri, "rw")?.use { parcelFileDescriptor ->
+                FileOutputStream(parcelFileDescriptor.fileDescriptor).channel.use { destination ->
+                    destination.truncate(0)
+                    destination.position(0)
+                    FileInputStream(outputTemp).channel.use { source ->
+                        var copied = 0L
+                        val size = source.size()
+                        while (copied < size) {
+                            copied += source.transferTo(copied, size - copied, destination)
+                        }
+                    }
+                    destination.force(true)
+                }
+            } ?: return WriteResult(false, "The selected video could not be opened for writing.")
+
+            WriteResult(true, "Video metadata saved.")
+        } catch (error: IOException) {
+            WriteResult(false, error.message ?: "Saving video metadata failed.")
+        } catch (error: SecurityException) {
+            WriteResult(false, "The document provider denied write access.")
+        } finally {
+            sourceTemp.delete()
+            outputTemp.delete()
+        }
+    }
 }
 
 class AndroidFolderTreeScanner(private val context: Context) : FolderTreeScanner {
@@ -464,6 +570,8 @@ private fun buildTarget(
         canWrite = canWrite,
         isWriteSupportedImage = mediaKind == MediaKind.IMAGE &&
             (mimeType in writableMimeTypes || extension in writableExtensions),
+        isWriteSupportedVideo = mediaKind == MediaKind.VIDEO &&
+            (mimeType in writableVideoMimeTypes || extension in writableVideoExtensions),
     )
 }
 
@@ -532,6 +640,35 @@ private fun formatDuration(durationMs: Long): String {
     val seconds = totalSeconds % 60
     return String.format(Locale.US, "%d:%02d", minutes, seconds)
 }
+
+private data class VideoTimestampMetadata(
+    val creationTime: String?,
+    val modificationTime: String?,
+)
+
+private fun readSupportedVideoTimestamps(
+    resolver: ContentResolver,
+    target: MediaTarget,
+): VideoTimestampMetadata? {
+    if (!target.isWriteSupportedVideo) return null
+    return resolver.openFileDescriptor(target.uri, "r")?.use { parcelFileDescriptor ->
+        FileInputStream(parcelFileDescriptor.fileDescriptor).channel.use { channel ->
+            IsoFile(FileDataSourceImpl(channel, target.displayName)).use { isoFile ->
+                val movieHeaderBox = Path.getPath<MovieHeaderBox>(isoFile, "moov/mvhd") ?: return@use null
+                VideoTimestampMetadata(
+                    creationTime = movieHeaderBox.creationTime?.toExifDateTime(),
+                    modificationTime = movieHeaderBox.modificationTime?.toExifDateTime(),
+                )
+            }
+        }
+    }
+}
+
+private fun Date.toExifDateTime(): String =
+    ExifDateTimeFormatter.formatEpochMillis(time, ZoneId.systemDefault())
+
+private fun java.time.LocalDateTime.toVideoDate(): Date =
+    Date.from(atZone(ZoneId.systemDefault()).toInstant())
 
 private fun formatDisplayDate(epochMillis: Long): String {
     return java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.US)

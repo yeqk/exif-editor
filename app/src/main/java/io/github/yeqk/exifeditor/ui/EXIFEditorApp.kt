@@ -90,6 +90,7 @@ import io.github.yeqk.exifeditor.domain.model.EditableMetadataDraft
 import io.github.yeqk.exifeditor.domain.model.ExifDateTimeFormatter
 import io.github.yeqk.exifeditor.domain.model.FolderSelection
 import io.github.yeqk.exifeditor.domain.model.MediaKind
+import io.github.yeqk.exifeditor.domain.model.MediaTarget
 import io.github.yeqk.exifeditor.domain.model.MetadataEntry
 import io.github.yeqk.exifeditor.domain.model.MetadataGroup
 import io.github.yeqk.exifeditor.domain.model.MetadataReadResult
@@ -371,6 +372,7 @@ private fun InspectEditScreen(
             }
             if (uiState.isEditMode && uiState.result.draft != null) {
                 EditMetadataDialog(
+                    target = uiState.result.target,
                     draft = uiState.draft,
                     isEditable = uiState.result.isEditable,
                     canSave = uiState.canSave,
@@ -600,6 +602,7 @@ private fun MetadataSectionCard(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun EditMetadataDialog(
+    target: MediaTarget,
     draft: EditableMetadataDraft,
     isEditable: Boolean,
     canSave: Boolean,
@@ -653,6 +656,7 @@ private fun EditMetadataDialog(
                 ) {
                     item {
                         EditableMetadataCard(
+                            target = target,
                             draft = draft,
                             isEditable = isEditable,
                             isSaving = isSaving,
@@ -668,99 +672,33 @@ private fun EditMetadataDialog(
 
 @Composable
 private fun EditableMetadataCard(
+    target: MediaTarget,
     draft: EditableMetadataDraft,
     isEditable: Boolean,
     isSaving: Boolean,
     onResetDraft: () -> Unit,
     onDraftChanged: ((EditableMetadataDraft) -> EditableMetadataDraft) -> Unit,
 ) {
-    var linkDigitizedToOriginal by rememberSaveable {
-        mutableStateOf(true)
-    }
-
     ElevatedCard {
         Column(
             modifier = Modifier.padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(
-                text = "Capture time",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-            )
-            ExifDateTimeField(
-                label = "Original capture time",
-                value = draft.dateTimeOriginal,
-                enabled = isEditable && !isSaving,
-                onValueChanged = { value ->
-                    onDraftChanged {
-                        it.copy(
-                            dateTimeOriginal = value,
-                            dateTimeDigitized = if (linkDigitizedToOriginal) value else it.dateTimeDigitized,
-                        )
-                    }
-                },
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Text(
-                        text = "Match digitized time with capture time",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Switch(
-                    checked = linkDigitizedToOriginal,
-                    onCheckedChange = { checked ->
-                        linkDigitizedToOriginal = checked
-                        if (checked) {
-                            onDraftChanged { it.copy(dateTimeDigitized = it.dateTimeOriginal) }
-                        }
-                    },
-                    enabled = isEditable && !isSaving,
+            when (target.mediaKind) {
+                MediaKind.VIDEO -> VideoEditableMetadataFields(
+                    draft = draft,
+                    isEditable = isEditable,
+                    isSaving = isSaving,
+                    onDraftChanged = onDraftChanged,
+                )
+
+                else -> ImageEditableMetadataFields(
+                    draft = draft,
+                    isEditable = isEditable,
+                    isSaving = isSaving,
+                    onDraftChanged = onDraftChanged,
                 )
             }
-            if (!linkDigitizedToOriginal) {
-                ExifDateTimeField(
-                    label = "Digitized time",
-                    value = draft.dateTimeDigitized,
-                    enabled = isEditable && !isSaving,
-                    onValueChanged = { value -> onDraftChanged { it.copy(dateTimeDigitized = value) } },
-                )
-            }
-            MetadataTextField(
-                label = "Description",
-                value = draft.imageDescription,
-                enabled = isEditable && !isSaving,
-                onValueChanged = { value -> onDraftChanged { it.copy(imageDescription = value) } },
-            )
-            MetadataTextField(
-                label = "Artist",
-                value = draft.artist,
-                enabled = isEditable && !isSaving,
-                onValueChanged = { value -> onDraftChanged { it.copy(artist = value) } },
-            )
-            MetadataTextField(
-                label = "Copyright",
-                value = draft.copyright,
-                enabled = isEditable && !isSaving,
-                onValueChanged = { value -> onDraftChanged { it.copy(copyright = value) } },
-            )
-            MetadataTextField(
-                label = "User Comment",
-                value = draft.userComment,
-                enabled = isEditable && !isSaving,
-                onValueChanged = { value -> onDraftChanged { it.copy(userComment = value) } },
-                singleLine = false,
-                minLines = 3,
-            )
             if (!draft.isValid()) {
                 Text(
                     text = "One or more EXIF date fields are invalid.",
@@ -780,6 +718,150 @@ private fun EditableMetadataCard(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ImageEditableMetadataFields(
+    draft: EditableMetadataDraft,
+    isEditable: Boolean,
+    isSaving: Boolean,
+    onDraftChanged: ((EditableMetadataDraft) -> EditableMetadataDraft) -> Unit,
+) {
+    var linkDigitizedToOriginal by rememberSaveable { mutableStateOf(true) }
+
+    Text(
+        text = "Capture time",
+        style = MaterialTheme.typography.titleMedium,
+        fontWeight = FontWeight.SemiBold,
+    )
+    ExifDateTimeField(
+        label = "Original capture time",
+        value = draft.dateTimeOriginal,
+        enabled = isEditable && !isSaving,
+        onValueChanged = { value ->
+            onDraftChanged {
+                it.copy(
+                    dateTimeOriginal = value,
+                    dateTimeDigitized = if (linkDigitizedToOriginal) value else it.dateTimeDigitized,
+                )
+            }
+        },
+    )
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "Match digitized time with capture time",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+        )
+        Switch(
+            checked = linkDigitizedToOriginal,
+            onCheckedChange = { checked ->
+                linkDigitizedToOriginal = checked
+                if (checked) {
+                    onDraftChanged { it.copy(dateTimeDigitized = it.dateTimeOriginal) }
+                }
+            },
+            enabled = isEditable && !isSaving,
+        )
+    }
+    if (!linkDigitizedToOriginal) {
+        ExifDateTimeField(
+            label = "Digitized time",
+            value = draft.dateTimeDigitized,
+            enabled = isEditable && !isSaving,
+            onValueChanged = { value -> onDraftChanged { it.copy(dateTimeDigitized = value) } },
+        )
+    }
+    MetadataTextField(
+        label = "Description",
+        value = draft.imageDescription,
+        enabled = isEditable && !isSaving,
+        onValueChanged = { value -> onDraftChanged { it.copy(imageDescription = value) } },
+    )
+    MetadataTextField(
+        label = "Artist",
+        value = draft.artist,
+        enabled = isEditable && !isSaving,
+        onValueChanged = { value -> onDraftChanged { it.copy(artist = value) } },
+    )
+    MetadataTextField(
+        label = "Copyright",
+        value = draft.copyright,
+        enabled = isEditable && !isSaving,
+        onValueChanged = { value -> onDraftChanged { it.copy(copyright = value) } },
+    )
+    MetadataTextField(
+        label = "User Comment",
+        value = draft.userComment,
+        enabled = isEditable && !isSaving,
+        onValueChanged = { value -> onDraftChanged { it.copy(userComment = value) } },
+        singleLine = false,
+        minLines = 3,
+    )
+}
+
+@Composable
+private fun VideoEditableMetadataFields(
+    draft: EditableMetadataDraft,
+    isEditable: Boolean,
+    isSaving: Boolean,
+    onDraftChanged: ((EditableMetadataDraft) -> EditableMetadataDraft) -> Unit,
+) {
+    var matchModificationTime by rememberSaveable { mutableStateOf(true) }
+
+    Text(
+        text = "Embedded video time",
+        style = MaterialTheme.typography.titleMedium,
+        fontWeight = FontWeight.SemiBold,
+    )
+    ExifDateTimeField(
+        label = "Embedded creation time",
+        value = draft.videoCreationTime,
+        enabled = isEditable && !isSaving,
+        onValueChanged = { value ->
+            onDraftChanged {
+                it.copy(
+                    videoCreationTime = value,
+                    videoModificationTime = if (matchModificationTime) value else it.videoModificationTime,
+                )
+            }
+        },
+    )
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "Match modification time with creation time",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+        )
+        Switch(
+            checked = matchModificationTime,
+            onCheckedChange = { checked ->
+                matchModificationTime = checked
+                if (checked) {
+                    onDraftChanged { it.copy(videoModificationTime = it.videoCreationTime) }
+                }
+            },
+            enabled = isEditable && !isSaving,
+        )
+    }
+    if (!matchModificationTime) {
+        ExifDateTimeField(
+            label = "Embedded modification time",
+            value = draft.videoModificationTime,
+            enabled = isEditable && !isSaving,
+            onValueChanged = { value -> onDraftChanged { it.copy(videoModificationTime = value) } },
+        )
     }
 }
 
