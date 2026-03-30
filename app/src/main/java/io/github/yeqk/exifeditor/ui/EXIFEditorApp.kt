@@ -628,6 +628,8 @@ private fun PreviewHeaderCard(
     onOpenDocument: () -> Unit,
     onEnterEditMode: () -> Unit,
 ) {
+    var showImagePreview by remember(result.target.uri) { mutableStateOf(false) }
+
     ElevatedCard {
         Column(
             modifier = Modifier.padding(18.dp),
@@ -648,10 +650,11 @@ private fun PreviewHeaderCard(
                 if (result.target.mediaKind == MediaKind.IMAGE) {
                     AsyncImage(
                         model = result.target.uri,
-                        contentDescription = null,
+                        contentDescription = "Preview ${result.target.displayName}",
                         modifier = Modifier
                             .size(88.dp)
-                            .clip(RoundedCornerShape(20.dp)),
+                            .clip(RoundedCornerShape(20.dp))
+                            .clickable { showImagePreview = true },
                         contentScale = ContentScale.Crop,
                     )
                 } else {
@@ -669,7 +672,16 @@ private fun PreviewHeaderCard(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    StatusChip(label = result.statusLabel)
+                    Text(
+                        text = result.target.mimeType ?: mediaKindLabel(result.target.mediaKind),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = buildPreviewFileFacts(result),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
             if (result.isEditable) {
@@ -705,6 +717,52 @@ private fun PreviewHeaderCard(
                         text = "Open another file",
                         maxLines = 1,
                     )
+                }
+            }
+        }
+    }
+
+    if (showImagePreview && result.target.mediaKind == MediaKind.IMAGE) {
+        ImagePreviewDialog(
+            imageUri = result.target.uri,
+            title = result.target.displayName,
+            onDismiss = { showImagePreview = false },
+        )
+    }
+}
+
+@Composable
+private fun ImagePreviewDialog(
+    imageUri: Uri,
+    title: String,
+    onDismiss: () -> Unit,
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = Color.Black.copy(alpha = 0.92f),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(20.dp),
+            ) {
+                AsyncImage(
+                    model = imageUri,
+                    contentDescription = "Large preview of $title",
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(top = 44.dp),
+                    contentScale = ContentScale.Fit,
+                )
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.align(Alignment.TopEnd),
+                ) {
+                    Text("Close", color = Color.White)
                 }
             }
         }
@@ -1839,6 +1897,20 @@ private fun persistUriPermission(context: Context, uri: Uri, flags: Int) {
 private fun buildFolderLabel(context: Context, uri: Uri): String {
     val documentName = androidx.documentfile.provider.DocumentFile.fromTreeUri(context, uri)?.name
     return documentName ?: uri.lastPathSegment ?: "Selected folder"
+}
+
+private fun buildPreviewFileFacts(result: MetadataReadResult): String {
+    return listOfNotNull(
+        result.target.sizeBytes?.let(::formatSize),
+    ).joinToString(" • ")
+}
+
+private fun mediaKindLabel(mediaKind: MediaKind): String {
+    return when (mediaKind) {
+        MediaKind.IMAGE -> "Image"
+        MediaKind.VIDEO -> "Video"
+        MediaKind.OTHER -> "File"
+    }
 }
 
 private fun formatDate(epochMillis: Long): String {
