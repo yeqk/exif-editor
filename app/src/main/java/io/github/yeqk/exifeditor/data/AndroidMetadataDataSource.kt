@@ -81,12 +81,14 @@ class AndroidMetadataReader(private val context: Context) : MetadataReader {
         val imageBytes = openInputStream(target.uri)?.use { inputStream ->
             inputStream.readBytes()
         } ?: return unsupportedTarget(target)
-        val xmpDateCreated = extractXmpDateCreated(target, imageBytes)
+        val pngMetadata = extractPngEmbeddedMetadata(target, imageBytes)
+        val xmpDateCreated = pngMetadata?.xmpValue("photoshop:DateCreated")?.let(::normalizeMetadataDate)
+            ?: extractXmpDateCreated(target, imageBytes)
         val exif = runCatching { ExifInterface(ByteArrayInputStream(imageBytes)) }.getOrNull()
         return if (exif != null) {
-            buildExifImageResult(target, exif, xmpDateCreated)
+            buildExifImageResult(target, exif, xmpDateCreated, pngMetadata)
         } else {
-            buildReadOnlyImageResult(target, imageBytes, xmpDateCreated)
+            buildReadOnlyImageResult(target, imageBytes, xmpDateCreated, pngMetadata)
         }
     }
 
@@ -94,6 +96,7 @@ class AndroidMetadataReader(private val context: Context) : MetadataReader {
         target: MediaTarget,
         exif: ExifInterface,
         xmpDateCreated: String?,
+        pngMetadata: PngEmbeddedMetadata?,
     ): MetadataReadResult {
         val latLong = exif.latLong
         val timestampEntries = buildList {
@@ -106,9 +109,6 @@ class AndroidMetadataReader(private val context: Context) : MetadataReader {
             add(entry(ExifInterface.TAG_DATETIME, "DateTime", exif, MetadataGroup.TIMESTAMPS, editable = false))
             add(entry(ExifInterface.TAG_OFFSET_TIME, "OffsetTime", exif, MetadataGroup.TIMESTAMPS, editable = false))
             add(entry(ExifInterface.TAG_SUBSEC_TIME, "SubSecTime", exif, MetadataGroup.TIMESTAMPS, editable = false))
-            xmpDateCreated?.let {
-                add(MetadataEntry("xmpDateCreated", "XMP DateCreated", it, false, MetadataGroup.TIMESTAMPS))
-            }
         }
         val deviceEntries = listOf(
             entry(ExifInterface.TAG_MAKE, "Make", exif, MetadataGroup.DEVICE, editable = false),
@@ -162,12 +162,16 @@ class AndroidMetadataReader(private val context: Context) : MetadataReader {
             attr(exif, ExifInterface.TAG_Y_RESOLUTION, "Y Resolution", MetadataGroup.FILE),
             attr(exif, ExifInterface.TAG_RESOLUTION_UNIT, "Resolution Unit", MetadataGroup.FILE),
         )
+        val xmpEntries = buildPngXmpEntries(pngMetadata)
+        val pngTextEntries = buildPngTextEntries(pngMetadata)
         val sections = mapOf(
             MetadataGroup.TIMESTAMPS to timestampEntries.filterNotNullOrBlank(),
             MetadataGroup.DEVICE to deviceEntries.filterNotNullOrBlank(),
             MetadataGroup.LOCATION to locationEntries.filterNotNullOrBlank(),
             MetadataGroup.CAMERA to cameraEntries.filterNotNullOrBlank(),
             MetadataGroup.FILE to fileEntries.filterNotNullOrBlank(),
+            MetadataGroup.XMP to xmpEntries,
+            MetadataGroup.PNG_TEXT to pngTextEntries,
         )
         val captureDate = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
             ?: exif.getAttribute(ExifInterface.TAG_DATETIME_DIGITIZED)
@@ -214,14 +218,11 @@ class AndroidMetadataReader(private val context: Context) : MetadataReader {
         target: MediaTarget,
         imageBytes: ByteArray,
         xmpDateCreated: String?,
+        pngMetadata: PngEmbeddedMetadata?,
     ): MetadataReadResult {
         val dimensions = readImageDimensions(imageBytes)
         val sections = mapOf(
-            MetadataGroup.TIMESTAMPS to listOfNotNull(
-                xmpDateCreated?.let {
-                    MetadataEntry("xmpDateCreated", "XMP DateCreated", it, false, MetadataGroup.TIMESTAMPS)
-                },
-            ),
+            MetadataGroup.TIMESTAMPS to emptyList(),
             MetadataGroup.DEVICE to emptyList(),
             MetadataGroup.LOCATION to emptyList(),
             MetadataGroup.CAMERA to emptyList(),
@@ -237,6 +238,8 @@ class AndroidMetadataReader(private val context: Context) : MetadataReader {
                     MetadataEntry("dimensions", "Dimensions", it, false, MetadataGroup.FILE)
                 },
             ),
+            MetadataGroup.XMP to buildPngXmpEntries(pngMetadata),
+            MetadataGroup.PNG_TEXT to buildPngTextEntries(pngMetadata),
         )
         return MetadataReadResult(
             target = target,
@@ -958,15 +961,10 @@ private fun readImageDimensions(imageBytes: ByteArray): String? {
 }
 
 private fun extractXmpDateCreated(target: MediaTarget, imageBytes: ByteArray): String? {
-    if (!isPng(target, imageBytes)) return null
-    val xmpXml = extractPngXmpXml(imageBytes) ?: return null
-    val match = Regex("<photoshop:DateCreated>([^<]+)</photoshop:DateCreated>")
-        .find(xmpXml)
-        ?.groupValues
-        ?.getOrNull(1)
-        ?.trim()
+    val rawValue = extractPngEmbeddedMetadata(target, imageBytes)
+        ?.xmpValue("photoshop:DateCreated")
         ?: return null
-    return normalizeMetadataDate(match) ?: match
+    return normalizeMetadataDate(rawValue) ?: rawValue
 }
 
 private fun isPng(target: MediaTarget, imageBytes: ByteArray): Boolean {
@@ -977,7 +975,10 @@ private fun isPng(target: MediaTarget, imageBytes: ByteArray): Boolean {
     return imageBytes.size >= signature.size && imageBytes.copyOfRange(0, signature.size).contentEquals(signature)
 }
 
-private fun extractPngXmpXml(imageBytes: ByteArray): String? {
+private fun extractPngEmbeddedMetadata(target: MediaTarget, imageBytes: ByteArray): PngEmbeddedMetadata? {
+    if (!isPng(target, imageBytes)) return null
+    val xmpFields = linkedMapOf<String, String>()
+    val textFields = linkedMapOf<String, String>()
     var offset = 8
     while (offset + 8 <= imageBytes.size) {
         val chunkLength = readIntBigEndian(imageBytes, offset)
@@ -985,17 +986,40 @@ private fun extractPngXmpXml(imageBytes: ByteArray): String? {
         val chunkEnd = chunkStart + chunkLength
         if (chunkLength < 0 || chunkEnd + 4 > imageBytes.size) return null
         val chunkType = imageBytes.copyOfRange(offset + 4, offset + 8).toString(Charsets.US_ASCII)
-        if (chunkType == "iTXt") {
-            val xmpXml = parsePngInternationalTextChunk(imageBytes.copyOfRange(chunkStart, chunkEnd))
-            if (xmpXml != null) return xmpXml
+        when (chunkType) {
+            "iTXt" -> {
+                parsePngInternationalTextChunk(imageBytes.copyOfRange(chunkStart, chunkEnd))?.let { chunk ->
+                    if (chunk.keyword == "XML:com.adobe.xmp") {
+                        parseSimpleXmpFields(chunk.text).forEach { (key, value) ->
+                            xmpFields.putIfAbsent(key, value)
+                        }
+                    } else {
+                        textFields.putIfAbsent(chunk.keyword, chunk.text)
+                    }
+                }
+            }
+            "tEXt" -> {
+                parsePngTextChunk(imageBytes.copyOfRange(chunkStart, chunkEnd))?.let { chunk ->
+                    textFields.putIfAbsent(chunk.keyword, chunk.text)
+                }
+            }
+            "zTXt" -> {
+                parsePngCompressedTextChunk(imageBytes.copyOfRange(chunkStart, chunkEnd))?.let { chunk ->
+                    textFields.putIfAbsent(chunk.keyword, chunk.text)
+                }
+            }
         }
         if (chunkType == "IEND") break
         offset = chunkEnd + 4
     }
-    return null
+    if (xmpFields.isEmpty() && textFields.isEmpty()) return null
+    return PngEmbeddedMetadata(
+        xmpFields = xmpFields.entries.map { it.toPair() },
+        textFields = textFields.entries.map { it.toPair() },
+    )
 }
 
-private fun parsePngInternationalTextChunk(chunkData: ByteArray): String? {
+private fun parsePngInternationalTextChunk(chunkData: ByteArray): PngTextChunk? {
     var cursor = 0
     val keywordEnd = findByte(chunkData, 0.toByte(), cursor)
     if (keywordEnd == -1) return null
@@ -1018,7 +1042,72 @@ private fun parsePngInternationalTextChunk(chunkData: ByteArray): String? {
     } else {
         textBytes.toString(Charsets.UTF_8)
     }
-    return if (keyword == "XML:com.adobe.xmp") text else null
+    return PngTextChunk(keyword = keyword, text = text.trim())
+}
+
+private fun parsePngTextChunk(chunkData: ByteArray): PngTextChunk? {
+    val keywordEnd = findByte(chunkData, 0.toByte(), 0)
+    if (keywordEnd == -1) return null
+    val keyword = chunkData.copyOfRange(0, keywordEnd).toString(Charsets.ISO_8859_1)
+    val text = chunkData.copyOfRange(keywordEnd + 1, chunkData.size).toString(Charsets.ISO_8859_1).trim()
+    if (keyword.isBlank() || text.isBlank()) return null
+    return PngTextChunk(keyword = keyword, text = text)
+}
+
+private fun parsePngCompressedTextChunk(chunkData: ByteArray): PngTextChunk? {
+    val keywordEnd = findByte(chunkData, 0.toByte(), 0)
+    if (keywordEnd == -1 || keywordEnd + 2 > chunkData.size) return null
+    val keyword = chunkData.copyOfRange(0, keywordEnd).toString(Charsets.ISO_8859_1)
+    val compressionMethod = chunkData[keywordEnd + 1].toInt()
+    if (compressionMethod != 0) return null
+    val compressedText = chunkData.copyOfRange(keywordEnd + 2, chunkData.size)
+    val text = InflaterInputStream(ByteArrayInputStream(compressedText)).use { input ->
+        input.readBytes().toString(Charsets.ISO_8859_1)
+    }.trim()
+    if (keyword.isBlank() || text.isBlank()) return null
+    return PngTextChunk(keyword = keyword, text = text)
+}
+
+private fun parseSimpleXmpFields(xmpXml: String): List<Pair<String, String>> {
+    val fields = linkedMapOf<String, String>()
+    Regex("<([A-Za-z0-9]+:[A-Za-z0-9]+)>([^<]+)</\\1>")
+        .findAll(xmpXml)
+        .forEach { match ->
+            val key = match.groupValues[1].trim()
+            val value = match.groupValues[2].trim()
+            if (key.isNotBlank() && value.isNotBlank()) {
+                fields.putIfAbsent(key, value)
+            }
+        }
+    return fields.entries.map { it.toPair() }
+}
+
+private fun buildPngXmpEntries(pngMetadata: PngEmbeddedMetadata?): List<MetadataEntry> {
+    if (pngMetadata == null) return emptyList()
+    return pngMetadata.xmpFields.map { (key, value) ->
+        MetadataEntry("xmp:$key", "XMP $key", value, false, MetadataGroup.XMP)
+    }
+}
+
+private fun buildPngTextEntries(pngMetadata: PngEmbeddedMetadata?): List<MetadataEntry> {
+    if (pngMetadata == null) return emptyList()
+    return pngMetadata.textFields.map { (key, value) ->
+        MetadataEntry("pngText:$key", "PNG text $key", value, false, MetadataGroup.PNG_TEXT)
+    }
+}
+
+private data class PngTextChunk(
+    val keyword: String,
+    val text: String,
+)
+
+private data class PngEmbeddedMetadata(
+    val xmpFields: List<Pair<String, String>>,
+    val textFields: List<Pair<String, String>>,
+) {
+    fun xmpValue(key: String): String? = xmpFields.firstOrNull { it.first == key }?.second
+
+    fun textValue(key: String): String? = textFields.firstOrNull { it.first == key }?.second
 }
 
 private fun normalizeMetadataDate(value: String): String? {

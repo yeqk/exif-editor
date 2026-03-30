@@ -31,6 +31,8 @@ enum class MetadataGroup(val title: String) {
     LOCATION("Location"),
     CAMERA("Camera"),
     FILE("File & Format"),
+    XMP("XMP"),
+    PNG_TEXT("PNG text"),
     ADVANCED("Advanced"),
 }
 
