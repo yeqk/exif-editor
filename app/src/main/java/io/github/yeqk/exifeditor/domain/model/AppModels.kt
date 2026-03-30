@@ -55,6 +55,9 @@ data class MediaSummary(
 data class EditableMetadataDraft(
     val dateTimeOriginal: String = "",
     val dateTimeDigitized: String = "",
+    val pngXmpDateTimeOriginal: String = "",
+    val pngXmpCreateDate: String = "",
+    val pngTextCreationTime: String = "",
     val videoCreationTime: String = "",
     val videoModificationTime: String = "",
     val imageDescription: String = "",
@@ -63,7 +66,15 @@ data class EditableMetadataDraft(
     val userComment: String = "",
 ) {
     fun isValid(): Boolean {
-        return listOf(dateTimeOriginal, dateTimeDigitized, videoCreationTime, videoModificationTime)
+        return listOf(
+            dateTimeOriginal,
+            dateTimeDigitized,
+            pngXmpDateTimeOriginal,
+            pngXmpCreateDate,
+            pngTextCreationTime,
+            videoCreationTime,
+            videoModificationTime,
+        )
             .filter { it.isNotBlank() }
             .all { ExifDateTimeFormatter.isValid(it) }
     }

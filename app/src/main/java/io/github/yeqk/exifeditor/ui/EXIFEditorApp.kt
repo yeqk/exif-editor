@@ -990,6 +990,7 @@ private fun EditableMetadataCard(
                 )
 
                 else -> ImageEditableMetadataFields(
+                    target = target,
                     draft = draft,
                     isEditable = isEditable,
                     isSaving = isSaving,
@@ -998,7 +999,7 @@ private fun EditableMetadataCard(
             }
             if (!draft.isValid()) {
                 Text(
-                    text = "One or more EXIF date fields are invalid.",
+                    text = "One or more date fields are invalid.",
                     color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodyMedium,
                 )
@@ -1020,6 +1021,7 @@ private fun EditableMetadataCard(
 
 @Composable
 private fun ImageEditableMetadataFields(
+    target: MediaTarget,
     draft: EditableMetadataDraft,
     isEditable: Boolean,
     isSaving: Boolean,
@@ -1075,32 +1077,37 @@ private fun ImageEditableMetadataFields(
             onValueChanged = { value -> onDraftChanged { it.copy(dateTimeDigitized = value) } },
         )
     }
-    MetadataTextField(
-        label = "Description",
-        value = draft.imageDescription,
-        enabled = isEditable && !isSaving,
-        onValueChanged = { value -> onDraftChanged { it.copy(imageDescription = value) } },
-    )
-    MetadataTextField(
-        label = "Artist",
-        value = draft.artist,
-        enabled = isEditable && !isSaving,
-        onValueChanged = { value -> onDraftChanged { it.copy(artist = value) } },
-    )
-    MetadataTextField(
-        label = "Copyright",
-        value = draft.copyright,
-        enabled = isEditable && !isSaving,
-        onValueChanged = { value -> onDraftChanged { it.copy(copyright = value) } },
-    )
-    MetadataTextField(
-        label = "User Comment",
-        value = draft.userComment,
-        enabled = isEditable && !isSaving,
-        onValueChanged = { value -> onDraftChanged { it.copy(userComment = value) } },
-        singleLine = false,
-        minLines = 3,
-    )
+    if (isPngImageTarget(target)) {
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+        Text(
+            text = "PNG timeline fields",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+            text = "Use the same yyyy:MM:dd HH:mm:ss format. XMP fields will be converted automatically when saved.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        ExifDateTimeField(
+            label = "XMP exif:DateTimeOriginal",
+            value = draft.pngXmpDateTimeOriginal,
+            enabled = isEditable && !isSaving,
+            onValueChanged = { value -> onDraftChanged { it.copy(pngXmpDateTimeOriginal = value) } },
+        )
+        ExifDateTimeField(
+            label = "XMP xmp:CreateDate",
+            value = draft.pngXmpCreateDate,
+            enabled = isEditable && !isSaving,
+            onValueChanged = { value -> onDraftChanged { it.copy(pngXmpCreateDate = value) } },
+        )
+        ExifDateTimeField(
+            label = "PNG text Creation Time",
+            value = draft.pngTextCreationTime,
+            enabled = isEditable && !isSaving,
+            onValueChanged = { value -> onDraftChanged { it.copy(pngTextCreationTime = value) } },
+        )
+    }
 }
 
 @Composable
@@ -2508,10 +2515,10 @@ private fun folderToolContent(toolId: String?): FolderToolContent {
     return when (toolId) {
         ToolCatalog.syncPngTimelineFields.id -> FolderToolContent(
             title = ToolCatalog.syncPngTimelineFields.title,
-            description = "Scan a folder of PNG images, compare the existing PNG timeline fields with XMP photoshop:DateCreated, EXIF, and the file's last modified time, then write the earliest available value into XMP exif:DateTimeOriginal, XMP xmp:CreateDate, and PNG text Creation Time.",
+            description = "Scan a folder of PNG images, compare the existing PNG timeline fields with XMP photoshop:DateCreated, EXIF, and the file's last modified time, then write the oldest available date into XMP exif:DateTimeOriginal, XMP xmp:CreateDate, and PNG text Creation Time.",
             runModeDescription = "Preview changes first, then apply them only if the current preview finds PNG timeline fields that need to be aligned.",
             currentValueLabel = "Current timeline value",
-            proposedValueLabel = "Lowest value",
+            proposedValueLabel = "Oldest date",
             confirmationMessage = { state ->
                 "This will update XMP exif:DateTimeOriginal, XMP xmp:CreateDate, and PNG text Creation Time for " +
                     "${state.rows.count { it.status == ToolPreviewStatus.WILL_CHANGE }} PNG image file(s)." +
@@ -2572,6 +2579,11 @@ private fun buildFolderLabel(directory: File): String = directory.absolutePath
 
 private fun supportsMediaPreview(file: File): Boolean {
     return looksLikeImage(file.name) || looksLikeVideo(file.name)
+}
+
+private fun isPngImageTarget(target: MediaTarget): Boolean {
+    return target.mimeType.equals("image/png", ignoreCase = true) ||
+        target.displayName.substringAfterLast('.', "").equals("png", ignoreCase = true)
 }
 
 private fun looksLikeImage(name: String): Boolean {

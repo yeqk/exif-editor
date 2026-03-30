@@ -11,7 +11,7 @@ object ToolCatalog {
     val syncPngTimelineFields = ToolDefinition(
         id = "sync_png_timeline_fields",
         title = "Sync PNG timeline fields",
-        description = "Update PNG XMP and text timeline fields to the earliest available value from existing fields, XMP DateCreated, EXIF, or the file's last modified time.",
+        description = "Update PNG XMP and text timeline fields to the oldest available date from existing fields, XMP DateCreated, EXIF, or the file's last modified time.",
         kind = ToolKind.FOLDER_SCAN,
     )
 

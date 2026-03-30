@@ -121,12 +121,12 @@ class AndroidMetadataReader(private val context: Context) : MetadataReader {
             entry(ExifInterface.TAG_MODEL, "Model", exif, MetadataGroup.DEVICE, editable = false),
             entry(ExifInterface.TAG_LENS_MODEL, "Lens Model", exif, MetadataGroup.DEVICE, editable = false),
             entry(ExifInterface.TAG_LENS_MAKE, "Lens Make", exif, MetadataGroup.DEVICE, editable = false),
-            entry(ExifInterface.TAG_IMAGE_DESCRIPTION, "Description", exif, MetadataGroup.DEVICE, editable = true),
-            entry(ExifInterface.TAG_ARTIST, "Artist", exif, MetadataGroup.DEVICE, editable = true),
-            entry(ExifInterface.TAG_COPYRIGHT, "Copyright", exif, MetadataGroup.DEVICE, editable = true),
+            entry(ExifInterface.TAG_IMAGE_DESCRIPTION, "Description", exif, MetadataGroup.DEVICE, editable = false),
+            entry(ExifInterface.TAG_ARTIST, "Artist", exif, MetadataGroup.DEVICE, editable = false),
+            entry(ExifInterface.TAG_COPYRIGHT, "Copyright", exif, MetadataGroup.DEVICE, editable = false),
             entry(ExifInterface.TAG_SOFTWARE, "Software", exif, MetadataGroup.DEVICE, editable = false),
             entry(ExifInterface.TAG_IMAGE_UNIQUE_ID, "Image Unique ID", exif, MetadataGroup.DEVICE, editable = false),
-            entry(ExifInterface.TAG_USER_COMMENT, "User Comment", exif, MetadataGroup.DEVICE, editable = true),
+            entry(ExifInterface.TAG_USER_COMMENT, "User Comment", exif, MetadataGroup.DEVICE, editable = false),
         )
         val locationEntries = buildList {
             if (latLong != null) {
@@ -168,8 +168,9 @@ class AndroidMetadataReader(private val context: Context) : MetadataReader {
             attr(exif, ExifInterface.TAG_Y_RESOLUTION, "Y Resolution", MetadataGroup.FILE),
             attr(exif, ExifInterface.TAG_RESOLUTION_UNIT, "Resolution Unit", MetadataGroup.FILE),
         )
-        val xmpEntries = buildPngXmpEntries(pngMetadata)
-        val pngTextEntries = buildPngTextEntries(pngMetadata)
+        val editable = target.canWrite && target.isWriteSupportedImage
+        val xmpEntries = buildPngXmpEntries(pngMetadata, editable)
+        val pngTextEntries = buildPngTextEntries(pngMetadata, editable)
         val sections = mapOf(
             MetadataGroup.TIMESTAMPS to timestampEntries.filterNotNullOrBlank(),
             MetadataGroup.DEVICE to deviceEntries.filterNotNullOrBlank(),
@@ -182,7 +183,6 @@ class AndroidMetadataReader(private val context: Context) : MetadataReader {
         val captureDate = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
             ?: exif.getAttribute(ExifInterface.TAG_DATETIME_DIGITIZED)
             ?: xmpDateCreated
-        val editable = target.canWrite && target.isWriteSupportedImage
         return MetadataReadResult(
             target = target,
             summary = MediaSummary(
@@ -201,6 +201,15 @@ class AndroidMetadataReader(private val context: Context) : MetadataReader {
             draft = EditableMetadataDraft(
                 dateTimeOriginal = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL).orEmpty(),
                 dateTimeDigitized = exif.getAttribute(ExifInterface.TAG_DATETIME_DIGITIZED).orEmpty(),
+                pngXmpDateTimeOriginal = pngMetadata?.xmpValue("exif:DateTimeOriginal")
+                    ?.let(::normalizeMetadataDate)
+                    .orEmpty(),
+                pngXmpCreateDate = pngMetadata?.xmpValue("xmp:CreateDate")
+                    ?.let(::normalizeMetadataDate)
+                    .orEmpty(),
+                pngTextCreationTime = pngMetadata?.textValue("Creation Time")
+                    ?.let(::normalizeMetadataDate)
+                    .orEmpty(),
                 imageDescription = exif.getAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION).orEmpty(),
                 artist = exif.getAttribute(ExifInterface.TAG_ARTIST).orEmpty(),
                 copyright = exif.getAttribute(ExifInterface.TAG_COPYRIGHT).orEmpty(),
@@ -244,8 +253,8 @@ class AndroidMetadataReader(private val context: Context) : MetadataReader {
                     MetadataEntry("dimensions", "Dimensions", it, false, MetadataGroup.FILE)
                 },
             ),
-            MetadataGroup.XMP to buildPngXmpEntries(pngMetadata),
-            MetadataGroup.PNG_TEXT to buildPngTextEntries(pngMetadata),
+            MetadataGroup.XMP to buildPngXmpEntries(pngMetadata, editable = false),
+            MetadataGroup.PNG_TEXT to buildPngTextEntries(pngMetadata, editable = false),
         )
         return MetadataReadResult(
             target = target,
@@ -396,7 +405,7 @@ class AndroidMetadataWriter(private val context: Context) : MetadataWriter {
 
             return@withContext try {
                 val originalLastModified = target.lastModified
-                writeImageExif(target, draft)
+                writeImageMetadata(target, draft)
                 val restoreMessage = if (preserveLastModified) {
                     restoreLastModified(target, originalLastModified)
                 } else {
@@ -487,15 +496,18 @@ class AndroidMetadataWriter(private val context: Context) : MetadataWriter {
         }
     }
 
+    private fun writeImageMetadata(target: MediaTarget, draft: EditableMetadataDraft) {
+        writeImageExif(target, draft)
+        if (isPngTarget(target)) {
+            writePngMetadata(target, draft)
+        }
+    }
+
     private fun writeImageExif(target: MediaTarget, draft: EditableMetadataDraft) {
         if (target.uri.scheme == ContentResolver.SCHEME_FILE) {
             val exif = ExifInterface(requireFilePath(target.uri))
             exif.setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, normalizedOrNull(draft.dateTimeOriginal))
             exif.setAttribute(ExifInterface.TAG_DATETIME_DIGITIZED, normalizedOrNull(draft.dateTimeDigitized))
-            exif.setAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION, normalizedOrNull(draft.imageDescription))
-            exif.setAttribute(ExifInterface.TAG_ARTIST, normalizedOrNull(draft.artist))
-            exif.setAttribute(ExifInterface.TAG_COPYRIGHT, normalizedOrNull(draft.copyright))
-            exif.setAttribute(ExifInterface.TAG_USER_COMMENT, normalizedOrNull(draft.userComment))
             exif.saveAttributes()
             return
         }
@@ -504,11 +516,47 @@ class AndroidMetadataWriter(private val context: Context) : MetadataWriter {
             val exif = ExifInterface(parcelFileDescriptor.fileDescriptor)
             exif.setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, normalizedOrNull(draft.dateTimeOriginal))
             exif.setAttribute(ExifInterface.TAG_DATETIME_DIGITIZED, normalizedOrNull(draft.dateTimeDigitized))
-            exif.setAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION, normalizedOrNull(draft.imageDescription))
-            exif.setAttribute(ExifInterface.TAG_ARTIST, normalizedOrNull(draft.artist))
-            exif.setAttribute(ExifInterface.TAG_COPYRIGHT, normalizedOrNull(draft.copyright))
-            exif.setAttribute(ExifInterface.TAG_USER_COMMENT, normalizedOrNull(draft.userComment))
             exif.saveAttributes()
+        } ?: throw IOException("The selected file could not be opened for writing.")
+    }
+
+    private fun writePngMetadata(target: MediaTarget, draft: EditableMetadataDraft) {
+        val requestedXmpDateTimeOriginal = draft.pngXmpDateTimeOriginal
+            .takeIf { it.isNotBlank() }
+            ?.let(::toXmpDateTime)
+            ?: if (draft.pngXmpDateTimeOriginal.isBlank()) null else throw IOException("XMP exif:DateTimeOriginal is invalid.")
+        val requestedXmpCreateDate = draft.pngXmpCreateDate
+            .takeIf { it.isNotBlank() }
+            ?.let(::toXmpDateTime)
+            ?: if (draft.pngXmpCreateDate.isBlank()) null else throw IOException("XMP xmp:CreateDate is invalid.")
+        val requestedCreationTime = normalizedOrNull(draft.pngTextCreationTime)
+
+        if (requestedXmpDateTimeOriginal == null && requestedXmpCreateDate == null && requestedCreationTime == null) {
+            return
+        }
+
+        val imageBytes = openInputStream(target.uri)?.use { it.readBytes() }
+            ?: throw IOException("The selected PNG could not be opened.")
+        val pngMetadata = extractPngEmbeddedMetadata(target, imageBytes)
+        val updatedBytes = updatePngTimelineMetadataBytes(
+            imageBytes = imageBytes,
+            existingXmpXml = pngMetadata?.xmpXml,
+            xmpDateTimeOriginal = requestedXmpDateTimeOriginal,
+            xmpCreateDate = requestedXmpCreateDate,
+            creationTime = requestedCreationTime,
+        )
+        writeBytes(target, updatedBytes)
+    }
+
+    private fun writeBytes(target: MediaTarget, updatedBytes: ByteArray) {
+        if (target.uri.scheme == ContentResolver.SCHEME_FILE) {
+            FileOutputStream(File(requireFilePath(target.uri))).use { output ->
+                output.write(updatedBytes)
+            }
+            return
+        }
+        resolver.openOutputStream(target.uri, "wt")?.use { output ->
+            output.write(updatedBytes)
         } ?: throw IOException("The selected file could not be opened for writing.")
     }
 
@@ -915,9 +963,9 @@ class SyncPngTimelineToolOperation(
                     status = status,
                     message = when (status) {
                         ToolPreviewStatus.WILL_CHANGE ->
-                            "PNG timeline fields will be aligned to the earliest available value from ${inspection.sourceLabel}."
+                            "PNG timeline fields will be aligned to the oldest available date from ${inspection.sourceLabel}."
                         ToolPreviewStatus.NO_CHANGE ->
-                            "PNG timeline fields already match the earliest available value."
+                            "PNG timeline fields already match the oldest available date."
                         ToolPreviewStatus.UNSUPPORTED -> "This file cannot be updated."
                         ToolPreviewStatus.ERROR -> "Unable to build a change plan."
                     },
@@ -1396,17 +1444,29 @@ private fun parseSimpleXmpFields(xmpXml: String): List<Pair<String, String>> {
     return fields.entries.map { it.toPair() }
 }
 
-private fun buildPngXmpEntries(pngMetadata: PngEmbeddedMetadata?): List<MetadataEntry> {
+private fun buildPngXmpEntries(pngMetadata: PngEmbeddedMetadata?, editable: Boolean): List<MetadataEntry> {
     if (pngMetadata == null) return emptyList()
     return pngMetadata.xmpFields.map { (key, value) ->
-        MetadataEntry("xmp:$key", "XMP $key", value, false, MetadataGroup.XMP)
+        MetadataEntry(
+            "xmp:$key",
+            "XMP $key",
+            value,
+            editable && key in setOf("exif:DateTimeOriginal", "xmp:CreateDate"),
+            MetadataGroup.XMP,
+        )
     }
 }
 
-private fun buildPngTextEntries(pngMetadata: PngEmbeddedMetadata?): List<MetadataEntry> {
+private fun buildPngTextEntries(pngMetadata: PngEmbeddedMetadata?, editable: Boolean): List<MetadataEntry> {
     if (pngMetadata == null) return emptyList()
     return pngMetadata.textFields.map { (key, value) ->
-        MetadataEntry("pngText:$key", "PNG text $key", value, false, MetadataGroup.PNG_TEXT)
+        MetadataEntry(
+            "pngText:$key",
+            "PNG text $key",
+            value,
+            editable && key == "Creation Time",
+            MetadataGroup.PNG_TEXT,
+        )
     }
 }
 
@@ -1446,32 +1506,43 @@ private data class PngDateCandidate(
 private fun updatePngTimelineMetadataBytes(
     imageBytes: ByteArray,
     existingXmpXml: String?,
-    xmpDateTimeOriginal: String,
-    xmpCreateDate: String,
-    creationTime: String,
+    xmpDateTimeOriginal: String?,
+    xmpCreateDate: String?,
+    creationTime: String?,
 ): ByteArray {
+    if (xmpDateTimeOriginal == null && xmpCreateDate == null && creationTime == null) {
+        return imageBytes
+    }
     val chunks = parsePngChunks(imageBytes).toMutableList()
-    val updatedXmpXml = buildUpdatedXmpXml(existingXmpXml, xmpDateTimeOriginal, xmpCreateDate)
-    val xmpChunk = PngChunk(
-        type = "iTXt",
-        data = buildPngInternationalTextChunkData("XML:com.adobe.xmp", updatedXmpXml),
-    )
-    val creationTimeChunk = PngChunk(
-        type = "tEXt",
-        data = buildPngTextChunkData("Creation Time", creationTime),
-    )
+    val xmpChunk = if (xmpDateTimeOriginal != null || xmpCreateDate != null) {
+        val updatedXmpXml = buildUpdatedXmpXml(existingXmpXml, xmpDateTimeOriginal, xmpCreateDate)
+        PngChunk(
+            type = "iTXt",
+            data = buildPngInternationalTextChunkData("XML:com.adobe.xmp", updatedXmpXml),
+        )
+    } else {
+        null
+    }
+    val creationTimeChunk = creationTime?.let {
+        PngChunk(
+            type = "tEXt",
+            data = buildPngTextChunkData("Creation Time", it),
+        )
+    }
 
     val updatedChunks = mutableListOf<PngChunk>()
     var hasInsertedBeforeIdat = false
-    var xmpHandled = false
-    var creationTimeHandled = false
+    var xmpHandled = xmpChunk == null
+    var creationTimeHandled = creationTimeChunk == null
 
     chunks.forEach { chunk ->
         when (chunk.type) {
             "iTXt" -> {
                 val parsed = parsePngInternationalTextChunk(chunk.data)
                 if (parsed?.keyword == "XML:com.adobe.xmp") {
-                    if (!xmpHandled) {
+                    if (xmpChunk == null) {
+                        updatedChunks += chunk
+                    } else if (!xmpHandled) {
                         updatedChunks += xmpChunk
                         xmpHandled = true
                     }
@@ -1482,7 +1553,9 @@ private fun updatePngTimelineMetadataBytes(
             "tEXt" -> {
                 val parsed = parsePngTextChunk(chunk.data)
                 if (parsed?.keyword == "Creation Time") {
-                    if (!creationTimeHandled) {
+                    if (creationTimeChunk == null) {
+                        updatedChunks += chunk
+                    } else if (!creationTimeHandled) {
                         updatedChunks += creationTimeChunk
                         creationTimeHandled = true
                     }
@@ -1493,7 +1566,9 @@ private fun updatePngTimelineMetadataBytes(
             "zTXt" -> {
                 val parsed = parsePngCompressedTextChunk(chunk.data)
                 if (parsed?.keyword == "Creation Time") {
-                    if (!creationTimeHandled) {
+                    if (creationTimeChunk == null) {
+                        updatedChunks += chunk
+                    } else if (!creationTimeHandled) {
                         updatedChunks += creationTimeChunk
                         creationTimeHandled = true
                     }
@@ -1503,11 +1578,11 @@ private fun updatePngTimelineMetadataBytes(
             }
             "IDAT" -> {
                 if (!hasInsertedBeforeIdat) {
-                    if (!xmpHandled) {
+                    if (!xmpHandled && xmpChunk != null) {
                         updatedChunks += xmpChunk
                         xmpHandled = true
                     }
-                    if (!creationTimeHandled) {
+                    if (!creationTimeHandled && creationTimeChunk != null) {
                         updatedChunks += creationTimeChunk
                         creationTimeHandled = true
                     }
@@ -1524,8 +1599,8 @@ private fun updatePngTimelineMetadataBytes(
             .takeIf { it >= 0 }
             ?: updatedChunks.size
         val missingChunks = buildList {
-            if (!xmpHandled) add(xmpChunk)
-            if (!creationTimeHandled) add(creationTimeChunk)
+            if (!xmpHandled && xmpChunk != null) add(xmpChunk)
+            if (!creationTimeHandled && creationTimeChunk != null) add(creationTimeChunk)
         }
         updatedChunks.addAll(iendIndex, missingChunks)
     }
@@ -1600,24 +1675,28 @@ private fun ByteArrayOutputStream.writeIntBigEndian(value: Int) {
 
 private fun buildUpdatedXmpXml(
     existingXml: String?,
-    xmpDateTimeOriginal: String,
-    xmpCreateDate: String,
+    xmpDateTimeOriginal: String?,
+    xmpCreateDate: String?,
 ): String {
     var xml = existingXml?.takeIf { it.contains("<rdf:RDF") } ?: buildMinimalXmpXml()
-    xml = upsertXmpField(
-        xml = xml,
-        namespacePrefix = "exif",
-        namespaceUri = "http://ns.adobe.com/exif/1.0/",
-        qualifiedName = "exif:DateTimeOriginal",
-        value = xmpDateTimeOriginal,
-    )
-    xml = upsertXmpField(
-        xml = xml,
-        namespacePrefix = "xmp",
-        namespaceUri = "http://ns.adobe.com/xap/1.0/",
-        qualifiedName = "xmp:CreateDate",
-        value = xmpCreateDate,
-    )
+    if (xmpDateTimeOriginal != null) {
+        xml = upsertXmpField(
+            xml = xml,
+            namespacePrefix = "exif",
+            namespaceUri = "http://ns.adobe.com/exif/1.0/",
+            qualifiedName = "exif:DateTimeOriginal",
+            value = xmpDateTimeOriginal,
+        )
+    }
+    if (xmpCreateDate != null) {
+        xml = upsertXmpField(
+            xml = xml,
+            namespacePrefix = "xmp",
+            namespaceUri = "http://ns.adobe.com/xap/1.0/",
+            qualifiedName = "xmp:CreateDate",
+            value = xmpCreateDate,
+        )
+    }
     return xml
 }
 
