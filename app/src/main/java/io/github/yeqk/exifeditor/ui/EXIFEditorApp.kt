@@ -150,6 +150,15 @@ private enum class FileBrowserMode {
     DIRECTORY,
 }
 
+private data class FolderToolContent(
+    val title: String,
+    val description: String,
+    val runModeDescription: String,
+    val currentValueLabel: String,
+    val proposedValueLabel: String,
+    val confirmationMessage: (DateSyncToolUiState) -> String,
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EXIFEditorApp(
@@ -172,6 +181,7 @@ fun EXIFEditorApp(
 
     val inspectState = inspectEditViewModel.uiState
     val selectedTool = toolsViewModel.selectedTool
+    val activeToolState = toolsViewModel.activeToolState
 
     val manageAllFilesAccessLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
@@ -325,7 +335,7 @@ fun EXIFEditorApp(
             mode = mode,
             initialDirectory = when (mode) {
                 FileBrowserMode.FILE -> defaultFileBrowserDirectory()
-                FileBrowserMode.DIRECTORY -> toolsViewModel.dateSyncState.folderSelection
+                FileBrowserMode.DIRECTORY -> activeToolState.folderSelection
                     ?.uri
                     ?.path
                     ?.let(::File)
@@ -1471,9 +1481,10 @@ private fun ToolsScreen(
     onRequestDirectFileAccess: () -> Unit,
 ) {
     val selectedToolId = toolsViewModel.selectedTool?.id
-    val dateSyncState = toolsViewModel.dateSyncState
+    val activeState = toolsViewModel.activeToolState
+    val toolContent = remember(selectedToolId) { folderToolContent(selectedToolId) }
 
-    if (dateSyncState.showApplyConfirmation) {
+    if (activeState.showApplyConfirmation) {
         AlertDialog(
             onDismissRequest = toolsViewModel::dismissApplyDialog,
             confirmButton = {
@@ -1488,23 +1499,23 @@ private fun ToolsScreen(
             },
             title = { Text("Apply metadata changes?") },
             text = {
-                Text(
-                    "This will fill missing DateTimeOriginal and DateTimeDigitized values for " +
-                        "${dateSyncState.rows.count { it.status == ToolPreviewStatus.WILL_CHANGE }} image file(s)." +
-                        if (dateSyncState.config.preserveLastModified) {
-                            " Original file modified times will be preserved when the document provider allows it."
-                        } else {
-                            ""
-                        },
-                )
+                Text(toolContent.confirmationMessage(activeState))
             },
         )
     }
 
-    if (selectedToolId == ToolCatalog.syncCaptureDate.id) {
-        DateSyncToolScreen(
+    if (
+        selectedToolId == ToolCatalog.syncCaptureDate.id ||
+        selectedToolId == ToolCatalog.syncPngTimelineFields.id
+    ) {
+        FolderToolScreen(
             modifier = modifier,
-            state = dateSyncState,
+            title = toolContent.title,
+            description = toolContent.description,
+            runModeDescription = toolContent.runModeDescription,
+            currentValueLabel = toolContent.currentValueLabel,
+            proposedValueLabel = toolContent.proposedValueLabel,
+            state = activeState,
             hasDirectFileAccess = hasDirectFileAccess,
             onChooseFolder = onChooseFolder,
             onRequestDirectFileAccess = onRequestDirectFileAccess,
@@ -1516,7 +1527,7 @@ private fun ToolsScreen(
     } else {
         ToolsHubScreen(
             modifier = modifier,
-            onOpenTool = { toolsViewModel.openTool(ToolCatalog.syncCaptureDate.id) },
+            onOpenTool = toolsViewModel::openTool,
         )
     }
 }
@@ -1524,14 +1535,14 @@ private fun ToolsScreen(
 @Composable
 private fun ToolsHubScreen(
     modifier: Modifier,
-    onOpenTool: () -> Unit,
+    onOpenTool: (String) -> Unit,
 ) {
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = screenContentPadding,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item {
+        items(ToolCatalog.all, key = { it.id }) { tool ->
             ElevatedCard {
                 Column(
                     modifier = Modifier.padding(18.dp),
@@ -1546,7 +1557,7 @@ private fun ToolsHubScreen(
                             color = MaterialTheme.colorScheme.tertiaryContainer,
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.FolderOpen,
+                                imageVector = Icons.Outlined.Build,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onTertiaryContainer,
                                 modifier = Modifier.padding(12.dp),
@@ -1554,18 +1565,18 @@ private fun ToolsHubScreen(
                         }
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
-                                text = ToolCatalog.syncCaptureDate.title,
+                                text = tool.title,
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold,
                             )
                             Text(
-                                text = ToolCatalog.syncCaptureDate.description,
+                                text = tool.description,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                     }
-                    Button(onClick = onOpenTool) {
+                    Button(onClick = { onOpenTool(tool.id) }) {
                         Text("Open tool")
                     }
                 }
@@ -1575,8 +1586,13 @@ private fun ToolsHubScreen(
 }
 
 @Composable
-private fun DateSyncToolScreen(
+private fun FolderToolScreen(
     modifier: Modifier,
+    title: String,
+    description: String,
+    runModeDescription: String,
+    currentValueLabel: String,
+    proposedValueLabel: String,
     state: DateSyncToolUiState,
     hasDirectFileAccess: Boolean,
     onChooseFolder: () -> Unit,
@@ -1601,12 +1617,12 @@ private fun DateSyncToolScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Text(
-                        text = "Fill missing capture date",
+                        text = title,
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "Scan a folder, find image files with missing capture metadata, then preview the file's last modified time that will be written into DateTimeOriginal and DateTimeDigitized before applying any EXIF updates.",
+                        text = description,
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1625,6 +1641,7 @@ private fun DateSyncToolScreen(
         }
         item {
             RunModeCard(
+                description = runModeDescription,
                 preserveLastModified = state.config.preserveLastModified,
                 hasFreshPreview = state.hasFreshPreview,
                 canApply = state.canApply,
@@ -1652,6 +1669,8 @@ private fun DateSyncToolScreen(
     if (showResultsDialog) {
         PreviewResultsDialog(
             rows = state.rows,
+            currentValueLabel = currentValueLabel,
+            proposedValueLabel = proposedValueLabel,
             onDismiss = { showResultsDialog = false },
         )
     }
@@ -1738,6 +1757,7 @@ private fun FolderSelectionCard(
 
 @Composable
 private fun RunModeCard(
+    description: String,
     preserveLastModified: Boolean,
     hasFreshPreview: Boolean,
     canApply: Boolean,
@@ -1761,7 +1781,7 @@ private fun RunModeCard(
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
-                text = "Preview changes first, then apply them only if the current preview finds missing dates to fill.",
+                text = description,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1926,6 +1946,8 @@ private fun ResultsToggleCard(
 @Composable
 private fun PreviewResultsDialog(
     rows: List<ToolPreviewRow>,
+    currentValueLabel: String,
+    proposedValueLabel: String,
     onDismiss: () -> Unit,
 ) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -2007,6 +2029,8 @@ private fun PreviewResultsDialog(
                         items(filteredRows, key = { it.target.uri.toString() }) { row ->
                             PreviewRowCard(
                                 row = row,
+                                currentValueLabel = currentValueLabel,
+                                proposedValueLabel = proposedValueLabel,
                                 onPreviewImage = { previewImageTarget = row.target },
                             )
                         }
@@ -2075,6 +2099,8 @@ private fun PreviewResultsControls(
 @Composable
 private fun PreviewRowCard(
     row: ToolPreviewRow,
+    currentValueLabel: String,
+    proposedValueLabel: String,
     onPreviewImage: () -> Unit,
 ) {
     ElevatedCard {
@@ -2094,16 +2120,27 @@ private fun PreviewRowCard(
                     onClick = onPreviewImage,
                 ),
             )
-            PreviewValueLine("Current capture date", row.currentValue ?: "Unavailable")
+            PreviewValueLine(currentValueLabel, row.currentValue ?: "Unavailable")
             PreviewValueLine("Last modified", row.lastModifiedValue ?: "Unavailable")
             PreviewValueLine(
-                "Proposed value",
+                proposedValueLabel,
                 row.proposedValue ?: if (row.status == ToolPreviewStatus.NO_CHANGE) {
                     "Will not be modified"
                 } else {
                     "Unavailable"
                 },
             )
+            if (row.comparisonValues.isNotEmpty()) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                Text(
+                    text = "Compared values",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                row.comparisonValues.forEach { (label, value) ->
+                    PreviewValueLine(label, value)
+                }
+            }
             row.previewSupportMessage()?.let { message ->
                 Text(
                     text = message,
@@ -2121,11 +2158,21 @@ private fun PreviewRowCard(
 
 @Composable
 private fun PreviewValueLine(label: String, value: String) {
-    MetadataInspectorRow(
-        label = label,
-        value = value,
+    Column(
         modifier = Modifier.fillMaxWidth(),
-    )
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+    }
 }
 
 private fun ToolPreviewRow.matchesPreviewFilter(filter: PreviewResultsFilter): Boolean {
@@ -2220,6 +2267,7 @@ private fun FileSystemPickerDialog(
     onDirectorySelected: (File) -> Unit,
 ) {
     var currentPath by rememberSaveable { mutableStateOf(initialDirectory.absolutePath) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
     val currentDirectory = remember(currentPath) {
         File(currentPath).takeIf { it.exists() && it.isDirectory } ?: defaultFileBrowserDirectory()
     }
@@ -2237,6 +2285,21 @@ private fun FileSystemPickerDialog(
                 ?.filter { it.isFile && supportsMediaPreview(it) }
                 ?.sortedBy { it.name.lowercase(Locale.getDefault()) }
                 .orEmpty()
+        }
+    }
+    val normalizedSearchQuery = searchQuery.trim()
+    val filteredDirectories = remember(directories, normalizedSearchQuery) {
+        if (normalizedSearchQuery.isBlank()) {
+            directories
+        } else {
+            directories.filter { it.name.contains(normalizedSearchQuery, ignoreCase = true) }
+        }
+    }
+    val filteredFiles = remember(files, normalizedSearchQuery) {
+        if (normalizedSearchQuery.isBlank()) {
+            files
+        } else {
+            files.filter { it.name.contains(normalizedSearchQuery, ignoreCase = true) }
         }
     }
 
@@ -2304,7 +2367,30 @@ private fun FileSystemPickerDialog(
                             }
                         }
                     }
-                    if (directories.isEmpty() && files.isEmpty()) {
+                    if (mode == FileBrowserMode.FILE) {
+                        item {
+                            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                                Column(
+                                    modifier = Modifier.padding(18.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    OutlinedTextField(
+                                        value = searchQuery,
+                                        onValueChange = { searchQuery = it },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        label = { Text("Search by file name") },
+                                        singleLine = true,
+                                    )
+                                    Text(
+                                        text = "${filteredFiles.size} file(s)",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (filteredDirectories.isEmpty() && filteredFiles.isEmpty()) {
                         item {
                             ElevatedCard(modifier = Modifier.fillMaxWidth()) {
                                 Column(
@@ -2317,7 +2403,9 @@ private fun FileSystemPickerDialog(
                                         fontWeight = FontWeight.SemiBold,
                                     )
                                     Text(
-                                        text = if (mode == FileBrowserMode.FILE) {
+                                        text = if (mode == FileBrowserMode.FILE && normalizedSearchQuery.isNotBlank()) {
+                                            "No image or video files match your search."
+                                        } else if (mode == FileBrowserMode.FILE) {
                                             "This folder has no supported image or video files."
                                         } else {
                                             "This folder has no readable subfolders."
@@ -2329,7 +2417,7 @@ private fun FileSystemPickerDialog(
                             }
                         }
                     }
-                    items(directories, key = { it.absolutePath }) { directory ->
+                    items(filteredDirectories, key = { it.absolutePath }) { directory ->
                         BrowserEntryCard(
                             title = directory.name.ifBlank { directory.absolutePath },
                             subtitle = "Folder",
@@ -2338,7 +2426,7 @@ private fun FileSystemPickerDialog(
                         )
                     }
                     if (mode == FileBrowserMode.FILE) {
-                        items(files, key = { it.absolutePath }) { file ->
+                        items(filteredFiles, key = { it.absolutePath }) { file ->
                             BrowserEntryCard(
                                 title = file.name,
                                 subtitle = formatSize(file.length()),
@@ -2346,6 +2434,7 @@ private fun FileSystemPickerDialog(
                                     looksLikeVideo(file.name) -> Icons.Outlined.Movie
                                     else -> Icons.Outlined.Image
                                 },
+                                previewFile = file.takeIf { looksLikeImage(it.name) },
                                 onClick = { onFileSelected(file) },
                             )
                         }
@@ -2361,6 +2450,7 @@ private fun BrowserEntryCard(
     title: String,
     subtitle: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
+    previewFile: File? = null,
     onClick: () -> Unit,
 ) {
     ElevatedCard(
@@ -2373,12 +2463,36 @@ private fun BrowserEntryCard(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (previewFile != null) {
+                AsyncImage(
+                    model = previewFile,
+                    contentDescription = null,
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clip(RoundedCornerShape(12.dp)),
+                    contentScale = ContentScale.Crop,
+                )
+            } else {
+                Surface(
+                    modifier = Modifier.size(56.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    }
+                }
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = subtitle,
@@ -2387,6 +2501,44 @@ private fun BrowserEntryCard(
                 )
             }
         }
+    }
+}
+
+private fun folderToolContent(toolId: String?): FolderToolContent {
+    return when (toolId) {
+        ToolCatalog.syncPngTimelineFields.id -> FolderToolContent(
+            title = ToolCatalog.syncPngTimelineFields.title,
+            description = "Scan a folder of PNG images, compare the existing PNG timeline fields with XMP photoshop:DateCreated, EXIF, and the file's last modified time, then write the earliest available value into XMP exif:DateTimeOriginal, XMP xmp:CreateDate, and PNG text Creation Time.",
+            runModeDescription = "Preview changes first, then apply them only if the current preview finds PNG timeline fields that need to be aligned.",
+            currentValueLabel = "Current timeline value",
+            proposedValueLabel = "Lowest value",
+            confirmationMessage = { state ->
+                "This will update XMP exif:DateTimeOriginal, XMP xmp:CreateDate, and PNG text Creation Time for " +
+                    "${state.rows.count { it.status == ToolPreviewStatus.WILL_CHANGE }} PNG image file(s)." +
+                    if (state.config.preserveLastModified) {
+                        " Original file modified times will be restored when possible."
+                    } else {
+                        ""
+                    }
+            },
+        )
+
+        else -> FolderToolContent(
+            title = ToolCatalog.syncCaptureDate.title,
+            description = "Scan a folder, find image files with missing capture metadata, then preview the file's last modified time that will be written into DateTimeOriginal and DateTimeDigitized before applying any EXIF updates.",
+            runModeDescription = "Preview changes first, then apply them only if the current preview finds missing dates to fill.",
+            currentValueLabel = "Current capture date",
+            proposedValueLabel = "Proposed value",
+            confirmationMessage = { state ->
+                "This will fill missing DateTimeOriginal and DateTimeDigitized values for " +
+                    "${state.rows.count { it.status == ToolPreviewStatus.WILL_CHANGE }} image file(s)." +
+                    if (state.config.preserveLastModified) {
+                        " Original file modified times will be preserved when possible."
+                    } else {
+                        ""
+                    }
+            },
+        )
     }
 }
 

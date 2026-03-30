@@ -14,6 +14,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.yeqk.exifeditor.data.AndroidFolderTreeScanner
 import io.github.yeqk.exifeditor.data.AndroidMetadataReader
 import io.github.yeqk.exifeditor.data.AndroidMetadataWriter
+import io.github.yeqk.exifeditor.data.SyncPngTimelineToolOperation
 import io.github.yeqk.exifeditor.data.SyncCaptureDateToolOperation
 import io.github.yeqk.exifeditor.data.ThemePreferences
 import io.github.yeqk.exifeditor.ui.EXIFEditorApp
@@ -36,6 +37,9 @@ class MainActivity : ComponentActivity() {
             val syncCaptureDateTool = remember(appContext, metadataWriter) {
                 SyncCaptureDateToolOperation(appContext, metadataWriter)
             }
+            val syncPngTimelineTool = remember(appContext) {
+                SyncPngTimelineToolOperation(appContext)
+            }
             var themeMode by remember(appContext) {
                 mutableStateOf(themePreferences.loadThemeMode())
             }
@@ -50,7 +54,7 @@ class MainActivity : ComponentActivity() {
             )
             val toolsViewModel: ToolsViewModel = viewModel(
                 factory = simpleViewModelFactory {
-                    ToolsViewModel(folderTreeScanner, syncCaptureDateTool)
+                    ToolsViewModel(folderTreeScanner, syncCaptureDateTool, syncPngTimelineTool)
                 },
             )
 

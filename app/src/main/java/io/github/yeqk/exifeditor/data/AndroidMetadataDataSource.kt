@@ -44,6 +44,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -52,10 +53,12 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.OffsetDateTime
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeParseException
 import java.net.URLConnection
 import java.util.Date
 import java.util.Locale
+import java.util.zip.CRC32
 import java.util.zip.InflaterInputStream
 
 private val writableMimeTypes = setOf("image/jpeg", "image/png", "image/webp")
@@ -64,6 +67,9 @@ private val writableVideoMimeTypes = setOf("video/mp4", "video/quicktime", "vide
 private val writableVideoExtensions = setOf("mp4", "m4v", "mov", "qt", "3gp", "3g2")
 private const val previewBatchSize = 24
 private const val applyBatchSize = 12
+private val pngSignature = byteArrayOf(
+    0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+)
 
 class AndroidMetadataReader(private val context: Context) : MetadataReader {
     private val resolver: ContentResolver = context.contentResolver
@@ -793,6 +799,306 @@ class SyncCaptureDateToolOperation(
     }
 }
 
+class SyncPngTimelineToolOperation(
+    private val context: Context,
+) : FolderToolOperation {
+    private val resolver: ContentResolver = context.contentResolver
+
+    override suspend fun preview(
+        targets: List<MediaTarget>,
+        config: ToolRunConfig,
+        onProgress: suspend (ToolRunProgress) -> Unit,
+    ): ToolRunResult =
+        withContext(Dispatchers.IO) {
+            val rows = ArrayList<ToolPreviewRow>(targets.size)
+            onProgress(ToolRunProgress(phase = ToolRunPhase.PREVIEWING, processedCount = 0, totalCount = targets.size))
+            targets.chunked(previewBatchSize).forEach { batch ->
+                currentCoroutineContext().ensureActive()
+                batch.forEach { target ->
+                    rows += buildPreviewRow(target)
+                }
+                onProgress(
+                    ToolRunProgress(
+                        phase = ToolRunPhase.PREVIEWING,
+                        processedCount = rows.size,
+                        totalCount = targets.size,
+                    ),
+                )
+                yield()
+            }
+            ToolRunResult(rows, summarize(rows))
+        }
+
+    override suspend fun apply(
+        rows: List<ToolPreviewRow>,
+        config: ToolRunConfig,
+        onProgress: suspend (ToolRunProgress) -> Unit,
+    ): ToolRunResult =
+        withContext(Dispatchers.IO) {
+            val updatedRows = rows.toMutableList()
+            val actionableRows = rows.withIndex().filter { it.value.status == ToolPreviewStatus.WILL_CHANGE }
+            var processedCount = 0
+
+            onProgress(ToolRunProgress(phase = ToolRunPhase.APPLYING, processedCount = 0, totalCount = actionableRows.size))
+
+            actionableRows.chunked(applyBatchSize).forEach { batch ->
+                currentCoroutineContext().ensureActive()
+                batch.forEach { indexedRow ->
+                    val proposedValue = indexedRow.value.proposedValue ?: return@forEach
+                    val writeResult = writePngTimelineFields(
+                        indexedRow.value.target,
+                        proposedValue,
+                        preserveLastModified = config.preserveLastModified,
+                    )
+                    updatedRows[indexedRow.index] = indexedRow.value.afterApply(writeResult)
+                    processedCount += 1
+                }
+                onProgress(
+                    ToolRunProgress(
+                        phase = ToolRunPhase.APPLYING,
+                        processedCount = processedCount,
+                        totalCount = actionableRows.size,
+                    ),
+                )
+                yield()
+            }
+
+            ToolRunResult(updatedRows, summarize(updatedRows))
+        }
+
+    private fun buildPreviewRow(target: MediaTarget): ToolPreviewRow {
+        val lastModifiedValue = target.lastModified?.let(ExifDateTimeFormatter::formatEpochMillis)
+        if (target.mediaKind != MediaKind.IMAGE || !isPngTarget(target)) {
+            return ToolPreviewRow(
+                target = target,
+                currentValue = null,
+                lastModifiedValue = lastModifiedValue,
+                proposedValue = null,
+                status = ToolPreviewStatus.UNSUPPORTED,
+                message = "Only PNG images are supported by this tool.",
+            )
+        }
+        if (!target.canWrite) {
+            return ToolPreviewRow(
+                target = target,
+                currentValue = readCurrentPngTimelineValue(target),
+                lastModifiedValue = lastModifiedValue,
+                proposedValue = null,
+                status = ToolPreviewStatus.UNSUPPORTED,
+                message = "Folder access is read-only for this file.",
+            )
+        }
+
+        return try {
+            val inspection = inspectPngTimeline(target)
+            val proposedValue = inspection.sourceValue
+            if (proposedValue == null) {
+                ToolPreviewRow(
+                    target = target,
+                    currentValue = inspection.currentDisplayValue,
+                    lastModifiedValue = lastModifiedValue,
+                    proposedValue = null,
+                    status = ToolPreviewStatus.ERROR,
+                    message = "Unable to determine a source date for this PNG.",
+                )
+            } else {
+                val status = if (inspection.isSyncedToSource) {
+                    ToolPreviewStatus.NO_CHANGE
+                } else {
+                    ToolPreviewStatus.WILL_CHANGE
+                }
+                ToolPreviewRow(
+                    target = target,
+                    currentValue = inspection.currentDisplayValue,
+                    lastModifiedValue = lastModifiedValue,
+                    proposedValue = proposedValue,
+                    status = status,
+                    message = when (status) {
+                        ToolPreviewStatus.WILL_CHANGE ->
+                            "PNG timeline fields will be aligned to the earliest available value from ${inspection.sourceLabel}."
+                        ToolPreviewStatus.NO_CHANGE ->
+                            "PNG timeline fields already match the earliest available value."
+                        ToolPreviewStatus.UNSUPPORTED -> "This file cannot be updated."
+                        ToolPreviewStatus.ERROR -> "Unable to build a change plan."
+                    },
+                    comparisonValues = inspection.comparisonValues,
+                )
+            }
+        } catch (error: IOException) {
+            ToolPreviewRow(
+                target = target,
+                currentValue = null,
+                lastModifiedValue = lastModifiedValue,
+                proposedValue = null,
+                status = ToolPreviewStatus.ERROR,
+                message = error.message ?: "Failed to inspect PNG metadata.",
+            )
+        }
+    }
+
+    private fun inspectPngTimeline(target: MediaTarget): PngTimelineInspection {
+        val imageBytes = openInputStream(target.uri)?.use { it.readBytes() }
+            ?: throw IOException("The selected PNG could not be opened.")
+        val pngMetadata = extractPngEmbeddedMetadata(target, imageBytes)
+        val exif = runCatching { ExifInterface(ByteArrayInputStream(imageBytes)) }.getOrNull()
+        val fieldValues = listOf(
+            pngMetadata?.xmpValue("exif:DateTimeOriginal")?.let(::normalizeMetadataDate),
+            pngMetadata?.xmpValue("xmp:CreateDate")?.let(::normalizeMetadataDate),
+            pngMetadata?.textValue("Creation Time")?.let(::normalizeMetadataDate),
+        )
+        val datedValues = listOfNotNull(
+            fieldValues.getOrNull(0)?.let { PngDateCandidate(it, "XMP exif:DateTimeOriginal") },
+            fieldValues.getOrNull(1)?.let { PngDateCandidate(it, "XMP xmp:CreateDate") },
+            fieldValues.getOrNull(2)?.let { PngDateCandidate(it, "PNG text Creation Time") },
+            pngMetadata?.xmpValue("photoshop:DateCreated")
+                ?.let(::normalizeMetadataDate)
+                ?.let { PngDateCandidate(it, "XMP photoshop:DateCreated") },
+            exif?.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
+                ?.let(::normalizeMetadataDate)
+                ?.let { PngDateCandidate(it, "EXIF DateTimeOriginal") },
+            exif?.getAttribute(ExifInterface.TAG_DATETIME_DIGITIZED)
+                ?.let(::normalizeMetadataDate)
+                ?.let { PngDateCandidate(it, "EXIF DateTimeDigitized") },
+            target.lastModified
+                ?.let(ExifDateTimeFormatter::formatEpochMillis)
+                ?.let { PngDateCandidate(it, "file last modified time") },
+        )
+        val earliestCandidate = datedValues.minByOrNull { candidate ->
+            parseFlexibleMetadataDateTime(candidate.value) ?: LocalDateTime.MAX
+        }
+        val existingValues = fieldValues.filterNotNull()
+        val allFieldsPresent = fieldValues.all { !it.isNullOrBlank() }
+        val sourceValue = earliestCandidate?.value
+        val sourceLabel = earliestCandidate?.label ?: "available metadata"
+        val isSyncedToSource = proposedMatches(fieldValues, sourceValue)
+        val currentDisplayValue = when {
+            existingValues.isEmpty() -> null
+            existingValues.distinct().size == 1 -> existingValues.first()
+            else -> "Mixed values"
+        }
+        return PngTimelineInspection(
+            sourceValue = sourceValue,
+            sourceLabel = sourceLabel,
+            currentDisplayValue = currentDisplayValue,
+            isSyncedToSource = isSyncedToSource && allFieldsPresent,
+            comparisonValues = datedValues.map { it.label to it.value },
+        )
+    }
+
+    private fun readCurrentPngTimelineValue(target: MediaTarget): String? {
+        return runCatching { inspectPngTimeline(target).currentDisplayValue }.getOrNull()
+    }
+
+    private fun proposedMatches(currentValues: List<String?>, proposedValue: String?): Boolean {
+        if (proposedValue.isNullOrBlank()) return false
+        return currentValues.all { it == proposedValue }
+    }
+
+    private fun writePngTimelineFields(
+        target: MediaTarget,
+        proposedValue: String,
+        preserveLastModified: Boolean,
+    ): WriteResult {
+        val xmpValue = toXmpDateTime(proposedValue)
+            ?: return WriteResult(false, "The chosen PNG timestamp could not be converted to XMP format.")
+        return try {
+            val originalLastModified = target.lastModified
+            val imageBytes = openInputStream(target.uri)?.use { it.readBytes() }
+                ?: return WriteResult(false, "The selected PNG could not be opened.")
+            val pngMetadata = extractPngEmbeddedMetadata(target, imageBytes)
+            val updatedBytes = updatePngTimelineMetadataBytes(
+                imageBytes = imageBytes,
+                existingXmpXml = pngMetadata?.xmpXml,
+                xmpDateTimeOriginal = xmpValue,
+                xmpCreateDate = xmpValue,
+                creationTime = proposedValue,
+            )
+            writeBytes(target, updatedBytes)
+            val restoreMessage = if (preserveLastModified) {
+                restoreLastModified(target, originalLastModified)
+            } else {
+                null
+            }
+            WriteResult(
+                success = true,
+                message = buildWriteSuccessMessage("PNG metadata saved.", restoreMessage),
+                updatedLastModified = buildSingleTarget(context, target.uri).lastModified,
+                lastModifiedPreserved = if (preserveLastModified && originalLastModified != null) {
+                    restoreMessage == null
+                } else {
+                    null
+                },
+            )
+        } catch (error: IOException) {
+            WriteResult(false, error.message ?: "Saving PNG metadata failed.")
+        } catch (error: SecurityException) {
+            WriteResult(false, "The selected PNG could not be updated.")
+        }
+    }
+
+    private fun writeBytes(target: MediaTarget, updatedBytes: ByteArray) {
+        if (target.uri.scheme == ContentResolver.SCHEME_FILE) {
+            FileOutputStream(File(requireFilePath(target.uri))).use { output ->
+                output.write(updatedBytes)
+            }
+            return
+        }
+        resolver.openOutputStream(target.uri, "wt")?.use { output ->
+            output.write(updatedBytes)
+        } ?: throw IOException("The selected PNG could not be opened for writing.")
+    }
+
+    private fun openInputStream(uri: Uri) = when (uri.scheme) {
+        ContentResolver.SCHEME_FILE -> FileInputStream(File(requireFilePath(uri)))
+        else -> resolver.openInputStream(uri)
+    }
+
+    private fun restoreLastModified(target: MediaTarget, originalLastModified: Long?): String? {
+        if (originalLastModified == null) return null
+
+        return when (target.uri.scheme) {
+            ContentResolver.SCHEME_FILE -> {
+                val path = target.uri.path ?: return "Original file modified time could not be restored."
+                if (File(path).setLastModified(originalLastModified)) {
+                    null
+                } else {
+                    "Original file modified time could not be restored."
+                }
+            }
+
+            ContentResolver.SCHEME_CONTENT -> {
+                val restored = runCatching {
+                    resolver.update(
+                        target.uri,
+                        ContentValues().apply {
+                            put(DocumentsContract.Document.COLUMN_LAST_MODIFIED, originalLastModified)
+                        },
+                        null,
+                        null,
+                    ) > 0
+                }.getOrElse { false } || runCatching {
+                    resolver.update(
+                        target.uri,
+                        ContentValues().apply {
+                            put(MediaStore.MediaColumns.DATE_MODIFIED, originalLastModified / 1000)
+                        },
+                        null,
+                        null,
+                    ) > 0
+                }.getOrElse { false }
+
+                if (restored) {
+                    null
+                } else {
+                    "Original file modified time could not be preserved by this document provider."
+                }
+            }
+
+            else -> "Original file modified time could not be restored."
+        }
+    }
+}
+
 private fun MediaTarget.matches(config: ToolRunConfig): Boolean {
     return when (mediaKind) {
         MediaKind.IMAGE -> config.includeImages
@@ -918,6 +1224,11 @@ private fun summarize(rows: List<ToolPreviewRow>): ToolRunSummary {
     )
 }
 
+private fun isPngTarget(target: MediaTarget): Boolean {
+    return target.mimeType.equals("image/png", ignoreCase = true) ||
+        target.displayName.substringAfterLast('.', "").equals("png", ignoreCase = true)
+}
+
 private fun entry(
     tag: String,
     label: String,
@@ -979,6 +1290,7 @@ private fun extractPngEmbeddedMetadata(target: MediaTarget, imageBytes: ByteArra
     if (!isPng(target, imageBytes)) return null
     val xmpFields = linkedMapOf<String, String>()
     val textFields = linkedMapOf<String, String>()
+    var xmpXml: String? = null
     var offset = 8
     while (offset + 8 <= imageBytes.size) {
         val chunkLength = readIntBigEndian(imageBytes, offset)
@@ -990,6 +1302,7 @@ private fun extractPngEmbeddedMetadata(target: MediaTarget, imageBytes: ByteArra
             "iTXt" -> {
                 parsePngInternationalTextChunk(imageBytes.copyOfRange(chunkStart, chunkEnd))?.let { chunk ->
                     if (chunk.keyword == "XML:com.adobe.xmp") {
+                        if (xmpXml == null) xmpXml = chunk.text
                         parseSimpleXmpFields(chunk.text).forEach { (key, value) ->
                             xmpFields.putIfAbsent(key, value)
                         }
@@ -1016,6 +1329,7 @@ private fun extractPngEmbeddedMetadata(target: MediaTarget, imageBytes: ByteArra
     return PngEmbeddedMetadata(
         xmpFields = xmpFields.entries.map { it.toPair() },
         textFields = textFields.entries.map { it.toPair() },
+        xmpXml = xmpXml,
     )
 }
 
@@ -1104,26 +1418,296 @@ private data class PngTextChunk(
 private data class PngEmbeddedMetadata(
     val xmpFields: List<Pair<String, String>>,
     val textFields: List<Pair<String, String>>,
+    val xmpXml: String?,
 ) {
     fun xmpValue(key: String): String? = xmpFields.firstOrNull { it.first == key }?.second
 
     fun textValue(key: String): String? = textFields.firstOrNull { it.first == key }?.second
 }
 
+private data class PngChunk(
+    val type: String,
+    val data: ByteArray,
+)
+
+private data class PngTimelineInspection(
+    val sourceValue: String?,
+    val sourceLabel: String,
+    val currentDisplayValue: String?,
+    val isSyncedToSource: Boolean,
+    val comparisonValues: List<Pair<String, String>>,
+)
+
+private data class PngDateCandidate(
+    val value: String,
+    val label: String,
+)
+
+private fun updatePngTimelineMetadataBytes(
+    imageBytes: ByteArray,
+    existingXmpXml: String?,
+    xmpDateTimeOriginal: String,
+    xmpCreateDate: String,
+    creationTime: String,
+): ByteArray {
+    val chunks = parsePngChunks(imageBytes).toMutableList()
+    val updatedXmpXml = buildUpdatedXmpXml(existingXmpXml, xmpDateTimeOriginal, xmpCreateDate)
+    val xmpChunk = PngChunk(
+        type = "iTXt",
+        data = buildPngInternationalTextChunkData("XML:com.adobe.xmp", updatedXmpXml),
+    )
+    val creationTimeChunk = PngChunk(
+        type = "tEXt",
+        data = buildPngTextChunkData("Creation Time", creationTime),
+    )
+
+    val updatedChunks = mutableListOf<PngChunk>()
+    var hasInsertedBeforeIdat = false
+    var xmpHandled = false
+    var creationTimeHandled = false
+
+    chunks.forEach { chunk ->
+        when (chunk.type) {
+            "iTXt" -> {
+                val parsed = parsePngInternationalTextChunk(chunk.data)
+                if (parsed?.keyword == "XML:com.adobe.xmp") {
+                    if (!xmpHandled) {
+                        updatedChunks += xmpChunk
+                        xmpHandled = true
+                    }
+                } else {
+                    updatedChunks += chunk
+                }
+            }
+            "tEXt" -> {
+                val parsed = parsePngTextChunk(chunk.data)
+                if (parsed?.keyword == "Creation Time") {
+                    if (!creationTimeHandled) {
+                        updatedChunks += creationTimeChunk
+                        creationTimeHandled = true
+                    }
+                } else {
+                    updatedChunks += chunk
+                }
+            }
+            "zTXt" -> {
+                val parsed = parsePngCompressedTextChunk(chunk.data)
+                if (parsed?.keyword == "Creation Time") {
+                    if (!creationTimeHandled) {
+                        updatedChunks += creationTimeChunk
+                        creationTimeHandled = true
+                    }
+                } else {
+                    updatedChunks += chunk
+                }
+            }
+            "IDAT" -> {
+                if (!hasInsertedBeforeIdat) {
+                    if (!xmpHandled) {
+                        updatedChunks += xmpChunk
+                        xmpHandled = true
+                    }
+                    if (!creationTimeHandled) {
+                        updatedChunks += creationTimeChunk
+                        creationTimeHandled = true
+                    }
+                    hasInsertedBeforeIdat = true
+                }
+                updatedChunks += chunk
+            }
+            else -> updatedChunks += chunk
+        }
+    }
+
+    if (!xmpHandled || !creationTimeHandled) {
+        val iendIndex = updatedChunks.indexOfFirst { it.type == "IEND" }
+            .takeIf { it >= 0 }
+            ?: updatedChunks.size
+        val missingChunks = buildList {
+            if (!xmpHandled) add(xmpChunk)
+            if (!creationTimeHandled) add(creationTimeChunk)
+        }
+        updatedChunks.addAll(iendIndex, missingChunks)
+    }
+
+    return buildPngImageBytes(updatedChunks)
+}
+
+private fun parsePngChunks(imageBytes: ByteArray): List<PngChunk> {
+    if (imageBytes.size < pngSignature.size || !imageBytes.copyOfRange(0, pngSignature.size).contentEquals(pngSignature)) {
+        throw IOException("The selected file is not a valid PNG.")
+    }
+    val chunks = mutableListOf<PngChunk>()
+    var offset = pngSignature.size
+    while (offset + 8 <= imageBytes.size) {
+        val chunkLength = readIntBigEndian(imageBytes, offset)
+        val chunkStart = offset + 8
+        val chunkEnd = chunkStart + chunkLength
+        if (chunkLength < 0 || chunkEnd + 4 > imageBytes.size) {
+            throw IOException("The PNG metadata structure is invalid.")
+        }
+        val chunkType = imageBytes.copyOfRange(offset + 4, offset + 8).toString(Charsets.US_ASCII)
+        chunks += PngChunk(chunkType, imageBytes.copyOfRange(chunkStart, chunkEnd))
+        offset = chunkEnd + 4
+        if (chunkType == "IEND") break
+    }
+    return chunks
+}
+
+private fun buildPngImageBytes(chunks: List<PngChunk>): ByteArray {
+    val output = ByteArrayOutputStream()
+    output.write(pngSignature)
+    chunks.forEach { chunk ->
+        output.writeIntBigEndian(chunk.data.size)
+        val typeBytes = chunk.type.toByteArray(Charsets.US_ASCII)
+        output.write(typeBytes)
+        output.write(chunk.data)
+        val crc32 = CRC32().apply {
+            update(typeBytes)
+            update(chunk.data)
+        }
+        output.writeIntBigEndian(crc32.value.toInt())
+    }
+    return output.toByteArray()
+}
+
+private fun buildPngInternationalTextChunkData(keyword: String, text: String): ByteArray {
+    val output = ByteArrayOutputStream()
+    output.write(keyword.toByteArray(Charsets.UTF_8))
+    output.write(0)
+    output.write(0)
+    output.write(0)
+    output.write(0)
+    output.write(0)
+    output.write(text.toByteArray(Charsets.UTF_8))
+    return output.toByteArray()
+}
+
+private fun buildPngTextChunkData(keyword: String, text: String): ByteArray {
+    val output = ByteArrayOutputStream()
+    output.write(keyword.toByteArray(Charsets.ISO_8859_1))
+    output.write(0)
+    output.write(text.toByteArray(Charsets.ISO_8859_1))
+    return output.toByteArray()
+}
+
+private fun ByteArrayOutputStream.writeIntBigEndian(value: Int) {
+    write((value ushr 24) and 0xFF)
+    write((value ushr 16) and 0xFF)
+    write((value ushr 8) and 0xFF)
+    write(value and 0xFF)
+}
+
+private fun buildUpdatedXmpXml(
+    existingXml: String?,
+    xmpDateTimeOriginal: String,
+    xmpCreateDate: String,
+): String {
+    var xml = existingXml?.takeIf { it.contains("<rdf:RDF") } ?: buildMinimalXmpXml()
+    xml = upsertXmpField(
+        xml = xml,
+        namespacePrefix = "exif",
+        namespaceUri = "http://ns.adobe.com/exif/1.0/",
+        qualifiedName = "exif:DateTimeOriginal",
+        value = xmpDateTimeOriginal,
+    )
+    xml = upsertXmpField(
+        xml = xml,
+        namespacePrefix = "xmp",
+        namespaceUri = "http://ns.adobe.com/xap/1.0/",
+        qualifiedName = "xmp:CreateDate",
+        value = xmpCreateDate,
+    )
+    return xml
+}
+
+private fun buildMinimalXmpXml(): String {
+    return """
+        <?xpacket begin='' id='W5M0MpCehiHzreSzNTczkc9d'?>
+        <x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="EXIF Editor">
+           <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+           </rdf:RDF>
+        </x:xmpmeta>
+        <?xpacket end='w'?>
+    """.trimIndent()
+}
+
+private fun upsertXmpField(
+    xml: String,
+    namespacePrefix: String,
+    namespaceUri: String,
+    qualifiedName: String,
+    value: String,
+): String {
+    val escapedValue = escapeXml(value)
+    val fieldPattern = Regex("<$qualifiedName>.*?</$qualifiedName>", setOf(RegexOption.DOT_MATCHES_ALL))
+    if (fieldPattern.containsMatchIn(xml)) {
+        return xml.replaceFirst(fieldPattern, "<$qualifiedName>$escapedValue</$qualifiedName>")
+    }
+
+    val escapedNamespace = Regex.escape(namespaceUri)
+    val descriptionPattern = Regex("<rdf:Description([^>]*\\bxmlns:$namespacePrefix=\"$escapedNamespace\"[^>]*)>", setOf(RegexOption.DOT_MATCHES_ALL))
+    descriptionPattern.find(xml)?.let { match ->
+        val insertion = "${match.value}<$qualifiedName>$escapedValue</$qualifiedName>"
+        return xml.replaceRange(match.range, insertion)
+    }
+
+    val newDescription =
+        """<rdf:Description xmlns:$namespacePrefix="$namespaceUri"><$qualifiedName>$escapedValue</$qualifiedName></rdf:Description>"""
+    val rdfCloseTag = "</rdf:RDF>"
+    val insertionIndex = xml.indexOf(rdfCloseTag)
+    return if (insertionIndex >= 0) {
+        xml.substring(0, insertionIndex) + newDescription + xml.substring(insertionIndex)
+    } else {
+        buildMinimalXmpXml().replace(rdfCloseTag, "$newDescription$rdfCloseTag")
+    }
+}
+
+private fun escapeXml(value: String): String {
+    return buildString(value.length) {
+        value.forEach { character ->
+            append(
+                when (character) {
+                    '&' -> "&amp;"
+                    '<' -> "&lt;"
+                    '>' -> "&gt;"
+                    '"' -> "&quot;"
+                    '\'' -> "&apos;"
+                    else -> character
+                },
+            )
+        }
+    }
+}
+
 private fun normalizeMetadataDate(value: String): String? {
     return try {
-        ExifDateTimeFormatter.format(OffsetDateTime.parse(value).toLocalDateTime())
+        parseFlexibleMetadataDateTime(value)?.let(ExifDateTimeFormatter::format)
+    } catch (_: DateTimeParseException) {
+        null
+    }
+}
+
+private fun parseFlexibleMetadataDateTime(value: String): LocalDateTime? {
+    ExifDateTimeFormatter.parseOrNull(value)?.let { return it }
+    return try {
+        OffsetDateTime.parse(value).toLocalDateTime()
     } catch (_: DateTimeParseException) {
         try {
-            ExifDateTimeFormatter.format(LocalDateTime.parse(value))
+            LocalDateTime.parse(value)
         } catch (_: DateTimeParseException) {
             try {
-                ExifDateTimeFormatter.format(LocalDate.parse(value).atStartOfDay())
+                LocalDate.parse(value).atStartOfDay()
             } catch (_: DateTimeParseException) {
                 null
             }
         }
     }
+}
+
+private fun toXmpDateTime(value: String): String? {
+    return parseFlexibleMetadataDateTime(value)
+        ?.format(DateTimeFormatter.ISO_LOCAL_DATE_TIME)
 }
 
 private fun readIntBigEndian(bytes: ByteArray, offset: Int): Int {

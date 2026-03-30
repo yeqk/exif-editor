@@ -146,6 +146,7 @@ data class ToolPreviewRow(
     val proposedValue: String?,
     val status: ToolPreviewStatus,
     val message: String?,
+    val comparisonValues: List<Pair<String, String>> = emptyList(),
 )
 
 data class ToolRunSummary(

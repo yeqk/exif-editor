@@ -47,7 +47,8 @@ data class DateSyncToolUiState(
 
 class ToolsViewModel(
     private val folderTreeScanner: FolderTreeScanner,
-    private val folderToolOperation: FolderToolOperation,
+    private val captureDateToolOperation: FolderToolOperation,
+    private val pngTimelineToolOperation: FolderToolOperation,
 ) : ViewModel() {
     var availableTools: List<ToolDefinition> by mutableStateOf(ToolCatalog.all)
         private set
@@ -57,6 +58,12 @@ class ToolsViewModel(
 
     var dateSyncState: DateSyncToolUiState by mutableStateOf(DateSyncToolUiState())
         private set
+
+    var pngTimelineState: DateSyncToolUiState by mutableStateOf(DateSyncToolUiState())
+        private set
+
+    val activeToolState: DateSyncToolUiState
+        get() = stateFor(selectedTool?.id)
 
     var message: String? by mutableStateOf(null)
         private set
@@ -70,49 +77,61 @@ class ToolsViewModel(
     }
 
     fun setFolder(uri: Uri, label: String) {
-        dateSyncState = dateSyncState.copy(
-            folderSelection = FolderSelection(uri = uri, label = label),
-        ).withoutPreview()
+        updateActiveState {
+            it.copy(
+                folderSelection = FolderSelection(uri = uri, label = label),
+            ).withoutPreview()
+        }
     }
 
     fun setRecursive(value: Boolean) {
-        dateSyncState = dateSyncState.copy(
-            config = dateSyncState.config.copy(recursive = value),
-        ).withoutPreview()
+        updateActiveState {
+            it.copy(
+                config = it.config.copy(recursive = value),
+            ).withoutPreview()
+        }
     }
 
     fun setPreserveLastModified(value: Boolean) {
-        dateSyncState = dateSyncState.copy(
-            config = dateSyncState.config.copy(preserveLastModified = value),
-        ).withoutPreview()
+        updateActiveState {
+            it.copy(
+                config = it.config.copy(preserveLastModified = value),
+            ).withoutPreview()
+        }
     }
 
     fun runDryRun() {
-        val folder = dateSyncState.folderSelection
+        val toolId = selectedTool?.id ?: return
+        val state = stateFor(toolId)
+        val folder = state.folderSelection
         if (folder == null) {
             message = "Choose a folder before previewing changes."
             return
         }
-        val config = dateSyncState.config
-        dateSyncState = dateSyncState.copy(
-            isRunning = true,
-            progress = ToolRunProgress(phase = ToolRunPhase.SCANNING),
-            showApplyConfirmation = false,
+        val config = state.config
+        setStateFor(
+            toolId,
+            state.copy(
+                isRunning = true,
+                progress = ToolRunProgress(phase = ToolRunPhase.SCANNING),
+                showApplyConfirmation = false,
+            ),
         )
         viewModelScope.launch {
             runCatching {
                 val targets = folderTreeScanner.scan(folder, config)
                 updateProgress(
-                    ToolRunProgress(
+                    toolId = toolId,
+                    progress = ToolRunProgress(
                         phase = ToolRunPhase.PREVIEWING,
                         processedCount = 0,
                         totalCount = targets.size,
                     ),
                 )
-                val runResult = folderToolOperation.preview(targets, config) { progress ->
-                    updateProgress(progress)
+                val runResult = operationFor(toolId).preview(targets, config) { progress ->
+                    updateProgress(toolId, progress)
                 }
-                dateSyncState.copy(
+                stateFor(toolId).copy(
                     isRunning = false,
                     progress = null,
                     summary = runResult.summary,
@@ -120,48 +139,55 @@ class ToolsViewModel(
                     previewSignature = config.signature(folder.uri),
                 )
             }.onSuccess { updatedState ->
-                dateSyncState = updatedState
+                setStateFor(toolId, updatedState)
                 message = buildPreviewCompleteMessage(updatedState.summary)
             }.onFailure { error ->
-                dateSyncState = dateSyncState.copy(isRunning = false, progress = null)
+                updateStateFor(toolId) { it.copy(isRunning = false, progress = null) }
                 message = error.message ?: "Preview failed."
             }
         }
     }
 
     fun requestApply() {
-        if (!dateSyncState.canApply) {
+        val toolId = selectedTool?.id ?: return
+        val state = stateFor(toolId)
+        if (!state.canApply) {
             message = "Run a fresh preview before applying changes."
             return
         }
-        dateSyncState = dateSyncState.copy(showApplyConfirmation = true)
+        setStateFor(toolId, state.copy(showApplyConfirmation = true))
     }
 
     fun dismissApplyDialog() {
-        dateSyncState = dateSyncState.copy(showApplyConfirmation = false)
+        updateActiveState { it.copy(showApplyConfirmation = false) }
     }
 
     fun confirmApply() {
-        if (!dateSyncState.canApply) {
-            message = "Dry run results are out of date."
+        val toolId = selectedTool?.id ?: return
+        val state = stateFor(toolId)
+        if (!state.canApply) {
+            message = "Preview results are out of date."
             return
         }
 
-        val rows = dateSyncState.rows
-        val config = dateSyncState.config
-        dateSyncState = dateSyncState.copy(
-            isRunning = true,
-            progress = ToolRunProgress(
-                phase = ToolRunPhase.APPLYING,
-                processedCount = 0,
-                totalCount = dateSyncState.pendingChangeCount,
+        val rows = state.rows
+        val config = state.config
+        setStateFor(
+            toolId,
+            state.copy(
+                isRunning = true,
+                progress = ToolRunProgress(
+                    phase = ToolRunPhase.APPLYING,
+                    processedCount = 0,
+                    totalCount = state.pendingChangeCount,
+                ),
+                showApplyConfirmation = false,
             ),
-            showApplyConfirmation = false,
         )
         viewModelScope.launch {
             runCatching {
-                folderToolOperation.apply(rows, config) { progress ->
-                    updateProgress(progress)
+                operationFor(toolId).apply(rows, config) { progress ->
+                    updateProgress(toolId, progress)
                 }
             }.onSuccess { result ->
                 val appliedCount = rows.zip(result.rows)
@@ -180,12 +206,15 @@ class ToolsViewModel(
                             after.status == ToolPreviewStatus.NO_CHANGE &&
                             after.hasLastModifiedPreserveWarning()
                     }
-                dateSyncState = dateSyncState.copy(
-                    isRunning = false,
-                    progress = null,
-                    summary = result.summary,
-                    rows = result.rows,
-                    previewSignature = dateSyncState.currentSignature(),
+                setStateFor(
+                    toolId,
+                    stateFor(toolId).copy(
+                        isRunning = false,
+                        progress = null,
+                        summary = result.summary,
+                        rows = result.rows,
+                        previewSignature = state.currentSignature(),
+                    ),
                 )
                 message = buildApplyCompleteMessage(
                     appliedCount = appliedCount,
@@ -193,7 +222,7 @@ class ToolsViewModel(
                     preserveWarningCount = preserveWarningCount,
                 )
             }.onFailure { error ->
-                dateSyncState = dateSyncState.copy(isRunning = false, progress = null)
+                updateStateFor(toolId) { it.copy(isRunning = false, progress = null) }
                 message = error.message ?: "Applying metadata updates failed."
             }
         }
@@ -201,6 +230,38 @@ class ToolsViewModel(
 
     fun dismissMessage() {
         message = null
+    }
+
+    private fun updateActiveState(transform: (DateSyncToolUiState) -> DateSyncToolUiState) {
+        updateStateFor(selectedTool?.id, transform)
+    }
+
+    private fun updateStateFor(
+        toolId: String?,
+        transform: (DateSyncToolUiState) -> DateSyncToolUiState,
+    ) {
+        setStateFor(toolId, transform(stateFor(toolId)))
+    }
+
+    private fun setStateFor(toolId: String?, state: DateSyncToolUiState) {
+        when (toolId) {
+            ToolCatalog.syncPngTimelineFields.id -> pngTimelineState = state
+            else -> dateSyncState = state
+        }
+    }
+
+    private fun stateFor(toolId: String?): DateSyncToolUiState {
+        return when (toolId) {
+            ToolCatalog.syncPngTimelineFields.id -> pngTimelineState
+            else -> dateSyncState
+        }
+    }
+
+    private fun operationFor(toolId: String?): FolderToolOperation {
+        return when (toolId) {
+            ToolCatalog.syncPngTimelineFields.id -> pngTimelineToolOperation
+            else -> captureDateToolOperation
+        }
     }
 
     private fun DateSyncToolUiState.withoutPreview(): DateSyncToolUiState = copy(
@@ -211,9 +272,9 @@ class ToolsViewModel(
         showApplyConfirmation = false,
     )
 
-    private suspend fun updateProgress(progress: ToolRunProgress) {
+    private suspend fun updateProgress(toolId: String?, progress: ToolRunProgress) {
         withContext(Dispatchers.Main.immediate) {
-            dateSyncState = dateSyncState.copy(progress = progress)
+            updateStateFor(toolId) { it.copy(progress = progress) }
         }
     }
 
