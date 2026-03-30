@@ -1759,53 +1759,23 @@ private fun PreviewRowCard(row: ToolPreviewRow) {
             modifier = Modifier.padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (row.target.mediaKind == MediaKind.IMAGE) {
-                        MaterialTheme.colorScheme.primaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.secondaryContainer
-                    },
-                ) {
-                    Icon(
-                        imageVector = if (row.target.mediaKind == MediaKind.IMAGE) {
-                            Icons.Outlined.Image
-                        } else {
-                            Icons.Outlined.Movie
-                        },
-                        contentDescription = null,
-                        modifier = Modifier.padding(12.dp),
-                    )
-                }
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        text = row.target.displayName,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    StatusChip(row.status.label)
-                }
-            }
+            Text(
+                text = row.target.displayName,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
             PreviewValueLine("Current capture date", row.currentValue ?: "Unavailable")
             PreviewValueLine("Last modified", row.lastModifiedValue ?: "Unavailable")
-            PreviewValueLine("Proposed value", row.proposedValue ?: "Unavailable")
-            row.message?.let {
-                Text(
-                    text = it,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            PreviewValueLine(
+                "Proposed value",
+                row.proposedValue ?: if (row.status == ToolPreviewStatus.NO_CHANGE) {
+                    "Will not be modified"
+                } else {
+                    "Unavailable"
+                },
+            )
         }
     }
 }
