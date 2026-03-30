@@ -120,6 +120,7 @@ private val screenContentPadding = PaddingValues(
     bottom = 120.dp,
 )
 private val bottomBarShape = CircleShape
+private val snackbarBottomOffset = 104.dp
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -196,7 +197,12 @@ fun EXIFEditorApp(
     ) {
         Scaffold(
             containerColor = Color.Transparent,
-            snackbarHost = { SnackbarHost(snackbarHostState) },
+            snackbarHost = {
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier.padding(bottom = snackbarBottomOffset),
+                )
+            },
             topBar = {
                 TopAppBar(
                     title = { Text(title) },
@@ -1410,8 +1416,13 @@ private fun ToolsScreen(
             title = { Text("Apply metadata changes?") },
             text = {
                 Text(
-                    "This will update DateTimeOriginal and DateTimeDigitized in place for " +
-                        "${dateSyncState.rows.count { it.status == ToolPreviewStatus.WILL_CHANGE }} image file(s).",
+                    "This will fill missing DateTimeOriginal and DateTimeDigitized values for " +
+                        "${dateSyncState.rows.count { it.status == ToolPreviewStatus.WILL_CHANGE }} image file(s)." +
+                        if (dateSyncState.config.preserveLastModified) {
+                            " Original file modified times will be preserved when the document provider allows it."
+                        } else {
+                            ""
+                        },
                 )
             },
         )
@@ -1425,6 +1436,7 @@ private fun ToolsScreen(
             onRecursiveChanged = toolsViewModel::setRecursive,
             onIncludeImagesChanged = toolsViewModel::setIncludeImages,
             onIncludeVideosChanged = toolsViewModel::setIncludeVideos,
+            onPreserveLastModifiedChanged = toolsViewModel::setPreserveLastModified,
             onRunDryRun = toolsViewModel::runDryRun,
             onApplyRequested = toolsViewModel::requestApply,
         )
@@ -1446,25 +1458,6 @@ private fun ToolsHubScreen(
         contentPadding = screenContentPadding,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item {
-            ElevatedCard {
-                Column(
-                    modifier = Modifier.padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Text(
-                        text = "Specialized metadata tools",
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = "This area holds folder-based utilities and future metadata workflows. Start with a dry run, review the proposed changes, then apply them only when you are satisfied.",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-        }
         item {
             ElevatedCard {
                 Column(
@@ -1516,6 +1509,7 @@ private fun DateSyncToolScreen(
     onRecursiveChanged: (Boolean) -> Unit,
     onIncludeImagesChanged: (Boolean) -> Unit,
     onIncludeVideosChanged: (Boolean) -> Unit,
+    onPreserveLastModifiedChanged: (Boolean) -> Unit,
     onRunDryRun: () -> Unit,
     onApplyRequested: () -> Unit,
 ) {
@@ -1531,12 +1525,12 @@ private fun DateSyncToolScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Text(
-                        text = "Sync capture date from file modified date",
+                        text = "Fill missing capture date",
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "Scan a folder, compare each file's capture date with its last modified time, then dry run before applying in-place EXIF updates.",
+                        text = "Scan a folder, find image files with missing capture metadata, then preview the file's last modified time that will be written into DateTimeOriginal and DateTimeDigitized before applying any EXIF updates.",
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1561,8 +1555,10 @@ private fun DateSyncToolScreen(
         }
         item {
             RunModeCard(
+                preserveLastModified = state.config.preserveLastModified,
                 canApply = state.canApply,
                 isRunning = state.isRunning,
+                onPreserveLastModifiedChanged = onPreserveLastModifiedChanged,
                 onRunDryRun = onRunDryRun,
                 onApplyRequested = onApplyRequested,
             )
@@ -1574,8 +1570,6 @@ private fun DateSyncToolScreen(
             items(state.rows, key = { it.target.uri.toString() }) { row ->
                 PreviewRowCard(row)
             }
-        } else {
-            item { MessageCard("Choose a folder and run a dry run to preview changes.") }
         }
     }
 }
@@ -1587,7 +1581,7 @@ private fun FolderSelectionCard(
     recursive: Boolean,
     onRecursiveChanged: (Boolean) -> Unit,
 ) {
-    ElevatedCard {
+    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1632,7 +1626,7 @@ private fun FiltersCard(
     onIncludeImagesChanged: (Boolean) -> Unit,
     onIncludeVideosChanged: (Boolean) -> Unit,
 ) {
-    ElevatedCard {
+    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1668,8 +1662,10 @@ private fun FiltersCard(
 
 @Composable
 private fun RunModeCard(
+    preserveLastModified: Boolean,
     canApply: Boolean,
     isRunning: Boolean,
+    onPreserveLastModifiedChanged: (Boolean) -> Unit,
     onRunDryRun: () -> Unit,
     onApplyRequested: () -> Unit,
 ) {
@@ -1684,10 +1680,28 @@ private fun RunModeCard(
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
-                text = "Dry run previews changes without writing. Apply changes is unlocked only after a fresh dry run for the current folder and filters.",
+                text = "Dry run previews only files with missing capture metadata. Apply changes is unlocked only after a fresh dry run for the current folder and options.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Switch(
+                    checked = preserveLastModified,
+                    onCheckedChange = onPreserveLastModifiedChanged,
+                    enabled = !isRunning,
+                )
+                Column {
+                    Text("Keep original modified time")
+                    Text(
+                        text = "After writing metadata, try to restore the file's previous modified timestamp.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),

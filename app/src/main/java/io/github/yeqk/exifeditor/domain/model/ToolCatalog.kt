@@ -3,8 +3,8 @@ package io.github.yeqk.exifeditor.domain.model
 object ToolCatalog {
     val syncCaptureDate = ToolDefinition(
         id = "sync_capture_date",
-        title = "Sync capture date from file modified date",
-        description = "Preview and apply DateTimeOriginal fixes for image files in a folder.",
+        title = "Fill missing capture date",
+        description = "Fill missing capture metadata from the file's last modified time for image files in a folder.",
         kind = ToolKind.FOLDER_SCAN,
     )
 
@@ -36,7 +36,7 @@ object DateSyncPlanner {
         if (mediaKind == MediaKind.VIDEO) return ToolPreviewStatus.UNSUPPORTED
         if (!isWriteSupportedImage || !canWrite) return ToolPreviewStatus.UNSUPPORTED
         if (proposedValue.isNullOrBlank()) return ToolPreviewStatus.ERROR
-        return if (currentValue == proposedValue) {
+        return if (!currentValue.isNullOrBlank()) {
             ToolPreviewStatus.NO_CHANGE
         } else {
             ToolPreviewStatus.WILL_CHANGE

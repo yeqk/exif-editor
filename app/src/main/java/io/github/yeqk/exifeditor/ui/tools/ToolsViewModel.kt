@@ -84,6 +84,12 @@ class ToolsViewModel(
         ).withoutPreview()
     }
 
+    fun setPreserveLastModified(value: Boolean) {
+        dateSyncState = dateSyncState.copy(
+            config = dateSyncState.config.copy(preserveLastModified = value),
+        ).withoutPreview()
+    }
+
     fun runDryRun() {
         val folder = dateSyncState.folderSelection
         if (folder == null) {
@@ -169,4 +175,3 @@ class ToolsViewModel(
         showApplyConfirmation = false,
     )
 }
-

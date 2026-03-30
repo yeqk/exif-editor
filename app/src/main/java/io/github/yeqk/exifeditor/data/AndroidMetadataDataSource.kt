@@ -1,9 +1,12 @@
 package io.github.yeqk.exifeditor.data
 
+import android.content.ContentValues
 import android.content.ContentResolver
 import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.provider.DocumentsContract
+import android.provider.MediaStore
 import androidx.documentfile.provider.DocumentFile
 import androidx.exifinterface.media.ExifInterface
 import com.coremedia.iso.IsoFile
@@ -268,7 +271,11 @@ class AndroidMetadataReader(private val context: Context) : MetadataReader {
 class AndroidMetadataWriter(private val context: Context) : MetadataWriter {
     private val resolver: ContentResolver = context.contentResolver
 
-    override suspend fun write(target: MediaTarget, draft: EditableMetadataDraft): WriteResult =
+    override suspend fun write(
+        target: MediaTarget,
+        draft: EditableMetadataDraft,
+        preserveLastModified: Boolean,
+    ): WriteResult =
         withContext(Dispatchers.IO) {
             if (target.mediaKind == MediaKind.VIDEO) {
                 if (!target.isWriteSupportedVideo) {
@@ -280,7 +287,7 @@ class AndroidMetadataWriter(private val context: Context) : MetadataWriter {
                 if (!draft.isValid()) {
                     return@withContext WriteResult(false, "Please fix invalid date values before saving.")
                 }
-                return@withContext writeVideoMetadata(target, draft)
+                return@withContext writeVideoMetadata(target, draft, preserveLastModified)
             }
             if (target.mediaKind != MediaKind.IMAGE) {
                 return@withContext WriteResult(false, "This file type cannot be edited yet.")
@@ -296,6 +303,7 @@ class AndroidMetadataWriter(private val context: Context) : MetadataWriter {
             }
 
             return@withContext try {
+                val originalLastModified = target.lastModified
                 resolver.openFileDescriptor(target.uri, "rw")?.use { parcelFileDescriptor ->
                     val exif = ExifInterface(parcelFileDescriptor.fileDescriptor)
                     exif.setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, normalizedOrNull(draft.dateTimeOriginal))
@@ -306,7 +314,12 @@ class AndroidMetadataWriter(private val context: Context) : MetadataWriter {
                     exif.setAttribute(ExifInterface.TAG_USER_COMMENT, normalizedOrNull(draft.userComment))
                     exif.saveAttributes()
                 } ?: return@withContext WriteResult(false, "The selected file could not be opened for writing.")
-                WriteResult(true, "Metadata saved.")
+                val restoreMessage = if (preserveLastModified) {
+                    restoreLastModified(target, originalLastModified)
+                } else {
+                    null
+                }
+                WriteResult(true, buildWriteSuccessMessage("Metadata saved.", restoreMessage))
             } catch (error: IOException) {
                 WriteResult(false, error.message ?: "Saving metadata failed.")
             } catch (error: SecurityException) {
@@ -314,7 +327,11 @@ class AndroidMetadataWriter(private val context: Context) : MetadataWriter {
             }
         }
 
-    private fun writeVideoMetadata(target: MediaTarget, draft: EditableMetadataDraft): WriteResult {
+    private fun writeVideoMetadata(
+        target: MediaTarget,
+        draft: EditableMetadataDraft,
+        preserveLastModified: Boolean,
+    ): WriteResult {
         val creationTime = ExifDateTimeFormatter.parseOrNull(draft.videoCreationTime)
             ?: return WriteResult(false, "Please choose an embedded creation time.")
         val modificationTime = ExifDateTimeFormatter.parseOrNull(
@@ -325,6 +342,7 @@ class AndroidMetadataWriter(private val context: Context) : MetadataWriter {
         val outputTemp = File.createTempFile("video-metadata-out", ".mp4", context.cacheDir)
 
         return try {
+            val originalLastModified = target.lastModified
             resolver.openInputStream(target.uri)?.use { input ->
                 FileOutputStream(sourceTemp).use { output -> input.copyTo(output) }
             } ?: return WriteResult(false, "The selected video could not be opened for reading.")
@@ -365,7 +383,12 @@ class AndroidMetadataWriter(private val context: Context) : MetadataWriter {
                 }
             } ?: return WriteResult(false, "The selected video could not be opened for writing.")
 
-            WriteResult(true, "Video metadata saved.")
+            val restoreMessage = if (preserveLastModified) {
+                restoreLastModified(target, originalLastModified)
+            } else {
+                null
+            }
+            WriteResult(true, buildWriteSuccessMessage("Video metadata saved.", restoreMessage))
         } catch (error: IOException) {
             WriteResult(false, error.message ?: "Saving video metadata failed.")
         } catch (error: SecurityException) {
@@ -373,6 +396,51 @@ class AndroidMetadataWriter(private val context: Context) : MetadataWriter {
         } finally {
             sourceTemp.delete()
             outputTemp.delete()
+        }
+    }
+
+    private fun restoreLastModified(target: MediaTarget, originalLastModified: Long?): String? {
+        if (originalLastModified == null) return null
+
+        return when (target.uri.scheme) {
+            ContentResolver.SCHEME_FILE -> {
+                val path = target.uri.path ?: return "Original file modified time could not be restored."
+                if (File(path).setLastModified(originalLastModified)) {
+                    null
+                } else {
+                    "Original file modified time could not be restored."
+                }
+            }
+
+            ContentResolver.SCHEME_CONTENT -> {
+                val restored = runCatching {
+                    resolver.update(
+                        target.uri,
+                        ContentValues().apply {
+                            put(DocumentsContract.Document.COLUMN_LAST_MODIFIED, originalLastModified)
+                        },
+                        null,
+                        null,
+                    ) > 0
+                }.getOrElse { false } || runCatching {
+                    resolver.update(
+                        target.uri,
+                        ContentValues().apply {
+                            put(MediaStore.MediaColumns.DATE_MODIFIED, originalLastModified / 1000)
+                        },
+                        null,
+                        null,
+                    ) > 0
+                }.getOrElse { false }
+
+                if (restored) {
+                    null
+                } else {
+                    "Original file modified time could not be preserved by this document provider."
+                }
+            }
+
+            else -> "Original file modified time could not be restored."
         }
     }
 }
@@ -427,7 +495,11 @@ class SyncCaptureDateToolOperation(
                     dateTimeOriginal = proposedValue,
                     dateTimeDigitized = proposedValue,
                 )
-                metadataWriter.write(row.target, draft)
+                metadataWriter.write(
+                    row.target,
+                    draft,
+                    preserveLastModified = config.preserveLastModified,
+                )
             }
             preview(targets, config)
         }
@@ -496,11 +568,11 @@ class SyncCaptureDateToolOperation(
                 target = target,
                 currentValue = currentValue,
                 lastModifiedValue = lastModifiedValue,
-                proposedValue = lastModifiedValue,
+                proposedValue = if (status == ToolPreviewStatus.WILL_CHANGE) lastModifiedValue else null,
                 status = status,
                 message = when (status) {
-                    ToolPreviewStatus.WILL_CHANGE -> "DateTimeOriginal and DateTimeDigitized will be updated."
-                    ToolPreviewStatus.NO_CHANGE -> "Capture date already matches the file modified date."
+                    ToolPreviewStatus.WILL_CHANGE -> "Missing capture metadata will be filled from the file's last modified time."
+                    ToolPreviewStatus.NO_CHANGE -> "Capture metadata already exists, so this file will be skipped."
                     ToolPreviewStatus.UNSUPPORTED -> "This file cannot be updated."
                     ToolPreviewStatus.ERROR -> "Unable to build a change plan."
                 },
@@ -524,6 +596,14 @@ class SyncCaptureDateToolOperation(
                 ?: exif.getAttribute(ExifInterface.TAG_DATETIME_DIGITIZED)
         }
         return null
+    }
+}
+
+private fun buildWriteSuccessMessage(baseMessage: String, restoreMessage: String?): String {
+    return if (restoreMessage == null) {
+        baseMessage
+    } else {
+        "$baseMessage $restoreMessage"
     }
 }
 

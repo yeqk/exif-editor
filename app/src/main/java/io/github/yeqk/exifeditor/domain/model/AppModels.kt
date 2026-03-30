@@ -103,6 +103,7 @@ data class ToolRunConfig(
     val recursive: Boolean = true,
     val includeImages: Boolean = true,
     val includeVideos: Boolean = true,
+    val preserveLastModified: Boolean = true,
 ) {
     fun signature(folderUri: Uri?): String {
         return listOf(
@@ -110,6 +111,7 @@ data class ToolRunConfig(
             recursive.toString(),
             includeImages.toString(),
             includeVideos.toString(),
+            preserveLastModified.toString(),
         ).joinToString("|")
     }
 }
@@ -149,7 +151,11 @@ interface MetadataReader {
 }
 
 interface MetadataWriter {
-    suspend fun write(target: MediaTarget, draft: EditableMetadataDraft): WriteResult
+    suspend fun write(
+        target: MediaTarget,
+        draft: EditableMetadataDraft,
+        preserveLastModified: Boolean = false,
+    ): WriteResult
 }
 
 interface FolderTreeScanner {
