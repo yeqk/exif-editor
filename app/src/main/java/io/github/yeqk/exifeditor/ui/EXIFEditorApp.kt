@@ -1509,6 +1509,9 @@ private fun DateSyncToolScreen(
     onRunDryRun: () -> Unit,
     onApplyRequested: () -> Unit,
 ) {
+    val resultsKey = state.previewSignature ?: "no-preview"
+    var showResultsDialog by rememberSaveable(resultsKey) { mutableStateOf(false) }
+
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = screenContentPadding,
@@ -1544,6 +1547,7 @@ private fun DateSyncToolScreen(
         item {
             RunModeCard(
                 preserveLastModified = state.config.preserveLastModified,
+                hasFreshPreview = state.hasFreshPreview,
                 canApply = state.canApply,
                 isRunning = state.isRunning,
                 onPreserveLastModifiedChanged = onPreserveLastModifiedChanged,
@@ -1555,10 +1559,20 @@ private fun DateSyncToolScreen(
             item { SummaryCard(summary) }
         }
         if (state.rows.isNotEmpty()) {
-            items(state.rows, key = { it.target.uri.toString() }) { row ->
-                PreviewRowCard(row)
+            item {
+                ResultsToggleCard(
+                    resultCount = state.rows.size,
+                    onOpenResults = { showResultsDialog = true },
+                )
             }
         }
+    }
+
+    if (showResultsDialog) {
+        PreviewResultsDialog(
+            rows = state.rows,
+            onDismiss = { showResultsDialog = false },
+        )
     }
 }
 
@@ -1610,6 +1624,7 @@ private fun FolderSelectionCard(
 @Composable
 private fun RunModeCard(
     preserveLastModified: Boolean,
+    hasFreshPreview: Boolean,
     canApply: Boolean,
     isRunning: Boolean,
     onPreserveLastModifiedChanged: (Boolean) -> Unit,
@@ -1627,10 +1642,28 @@ private fun RunModeCard(
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
-                text = "Dry run previews only files with missing capture metadata. Apply changes is unlocked only after a fresh dry run for the current folder and options.",
+                text = "Preview changes first, then apply them only if the current preview finds missing dates to fill.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                StepCard(
+                    modifier = Modifier.weight(1f),
+                    step = "Step 1",
+                    title = "Preview",
+                    body = "Check which files would be updated before anything is written.",
+                )
+                StepCard(
+                    modifier = Modifier.weight(1f),
+                    step = "Step 2",
+                    title = "Apply",
+                    body = "Shown only when the latest preview finds files that still need capture dates.",
+                    highlighted = canApply,
+                )
+            }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1649,14 +1682,14 @@ private fun RunModeCard(
                     )
                 }
             }
-            Row(
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Button(
                     onClick = onRunDryRun,
                     enabled = !isRunning,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
                     if (isRunning) {
                         CircularProgressIndicator(
@@ -1665,17 +1698,79 @@ private fun RunModeCard(
                             color = MaterialTheme.colorScheme.onPrimary,
                         )
                     } else {
-                        Text("Run dry run")
+                        Text("Preview changes")
                     }
                 }
-                OutlinedButton(
-                    onClick = onApplyRequested,
-                    enabled = canApply && !isRunning,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text("Apply changes")
+                if (canApply) {
+                    OutlinedButton(
+                        onClick = onApplyRequested,
+                        enabled = !isRunning,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Apply changes")
+                    }
                 }
             }
+            if (hasFreshPreview && !canApply) {
+                Text(
+                    text = "No pending changes from the latest preview.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StepCard(
+    step: String,
+    title: String,
+    body: String,
+    modifier: Modifier = Modifier,
+    highlighted: Boolean = false,
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(16.dp),
+        color = if (highlighted) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.5f)
+        },
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = step,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (highlighted) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = if (highlighted) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+            )
+            Text(
+                text = body,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (highlighted) {
+                    MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.82f)
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
         }
     }
 }
@@ -1695,6 +1790,73 @@ private fun SummaryCard(summary: ToolRunSummary) {
             StatRow("Scanned", summary.scannedCount.toString(), "Eligible", summary.eligibleCount.toString())
             StatRow("Will change", summary.willChangeCount.toString(), "No change", summary.noChangeCount.toString())
             StatRow("Unsupported", summary.unsupportedCount.toString(), "Errors", summary.errorCount.toString())
+        }
+    }
+}
+
+@Composable
+private fun ResultsToggleCard(
+    resultCount: Int,
+    onOpenResults: () -> Unit,
+) {
+    ElevatedCard {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = "Detailed results",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            OutlinedButton(
+                onClick = onOpenResults,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("View $resultCount result(s)")
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PreviewResultsDialog(
+    rows: List<ToolPreviewRow>,
+    onDismiss: () -> Unit,
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(modifier = Modifier.fillMaxSize()) {
+            Scaffold(
+                topBar = {
+                    TopAppBar(
+                        title = { Text("Preview results") },
+                        navigationIcon = {
+                            IconButton(onClick = onDismiss) {
+                                Icon(
+                                    Icons.AutoMirrored.Outlined.ArrowBack,
+                                    contentDescription = "Close results",
+                                )
+                            }
+                        },
+                    )
+                },
+            ) { innerPadding ->
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding),
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    items(rows, key = { it.target.uri.toString() }) { row ->
+                        PreviewRowCard(row)
+                    }
+                }
+            }
         }
     }
 }

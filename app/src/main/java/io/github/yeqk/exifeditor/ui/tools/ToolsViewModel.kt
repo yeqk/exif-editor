@@ -30,9 +30,12 @@ data class DateSyncToolUiState(
 ) {
     fun currentSignature(): String = config.signature(folderSelection?.uri)
 
+    val hasFreshPreview: Boolean
+        get() = previewSignature == currentSignature() && summary != null
+
     val canApply: Boolean
         get() = !isRunning &&
-            previewSignature == currentSignature() &&
+            hasFreshPreview &&
             rows.any { it.status == ToolPreviewStatus.WILL_CHANGE }
 }
 
