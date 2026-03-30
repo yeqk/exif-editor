@@ -119,6 +119,7 @@ private val screenContentPadding = PaddingValues(
     end = 16.dp,
     bottom = 120.dp,
 )
+private val bottomBarShape = CircleShape
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -402,7 +403,7 @@ private fun FloatingBottomBar(
     ) {
         Surface(
             modifier = Modifier.fillMaxWidth(0.9f),
-            shape = RoundedCornerShape(30.dp),
+            shape = bottomBarShape,
             color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
             tonalElevation = 6.dp,
             shadowElevation = 10.dp,
@@ -439,12 +440,12 @@ private fun BottomBarOption(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
     modifier: Modifier = Modifier,
-) {
+    ) {
     Surface(
         modifier = modifier
-            .clip(RoundedCornerShape(30.dp))
+            .clip(bottomBarShape)
             .clickable(onClick = onClick),
-        shape = RoundedCornerShape(30.dp),
+        shape = bottomBarShape,
         color = if (selected) {
             MaterialTheme.colorScheme.primaryContainer
         } else {
@@ -452,16 +453,17 @@ private fun BottomBarOption(
         },
         tonalElevation = if (selected) 2.dp else 0.dp,
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically,
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
+                modifier = Modifier.size(if (selected) 24.dp else 22.dp),
                 tint = if (selected) {
                     MaterialTheme.colorScheme.onPrimaryContainer
                 } else {
@@ -470,8 +472,7 @@ private fun BottomBarOption(
             )
             Text(
                 text = label,
-                modifier = Modifier.padding(start = 10.dp),
-                style = MaterialTheme.typography.labelLarge,
+                style = MaterialTheme.typography.labelMedium,
                 color = if (selected) {
                     MaterialTheme.colorScheme.onPrimaryContainer
                 } else {
