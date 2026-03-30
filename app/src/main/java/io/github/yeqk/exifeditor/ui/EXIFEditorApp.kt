@@ -584,11 +584,6 @@ private fun EmptyInspectScreen(
                 Button(onClick = onOpenDocument) {
                     Text("Open image or video")
                 }
-                Text(
-                    text = "Images can be edited when the format and document provider support writes. Videos remain inspect-only in this version.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
         }
     }
