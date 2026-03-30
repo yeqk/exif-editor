@@ -3,6 +3,7 @@ package io.github.yeqk.exifeditor.data
 import android.content.ContentValues
 import android.content.ContentResolver
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.DocumentsContract
@@ -80,87 +81,101 @@ class AndroidMetadataReader(private val context: Context) : MetadataReader {
         val imageBytes = openInputStream(target.uri)?.use { inputStream ->
             inputStream.readBytes()
         } ?: return unsupportedTarget(target)
-        return runCatching {
-            val exif = ExifInterface(ByteArrayInputStream(imageBytes))
-            val xmpDateCreated = extractXmpDateCreated(target, imageBytes)
-            val latLong = exif.latLong
-            val timestampEntries = buildList {
-                add(entry(ExifInterface.TAG_DATETIME_ORIGINAL, "DateTimeOriginal", exif, MetadataGroup.TIMESTAMPS, editable = true))
-                add(entry(ExifInterface.TAG_OFFSET_TIME_ORIGINAL, "OffsetTimeOriginal", exif, MetadataGroup.TIMESTAMPS, editable = false))
-                add(entry(ExifInterface.TAG_SUBSEC_TIME_ORIGINAL, "SubSecTimeOriginal", exif, MetadataGroup.TIMESTAMPS, editable = false))
-                add(entry(ExifInterface.TAG_DATETIME_DIGITIZED, "DateTimeDigitized", exif, MetadataGroup.TIMESTAMPS, editable = true))
-                add(entry(ExifInterface.TAG_OFFSET_TIME_DIGITIZED, "OffsetTimeDigitized", exif, MetadataGroup.TIMESTAMPS, editable = false))
-                add(entry(ExifInterface.TAG_SUBSEC_TIME_DIGITIZED, "SubSecTimeDigitized", exif, MetadataGroup.TIMESTAMPS, editable = false))
-                add(entry(ExifInterface.TAG_DATETIME, "DateTime", exif, MetadataGroup.TIMESTAMPS, editable = false))
-                add(entry(ExifInterface.TAG_OFFSET_TIME, "OffsetTime", exif, MetadataGroup.TIMESTAMPS, editable = false))
-                add(entry(ExifInterface.TAG_SUBSEC_TIME, "SubSecTime", exif, MetadataGroup.TIMESTAMPS, editable = false))
-                xmpDateCreated?.let {
-                    add(MetadataEntry("xmpDateCreated", "XMP DateCreated", it, false, MetadataGroup.TIMESTAMPS))
-                }
+        val xmpDateCreated = extractXmpDateCreated(target, imageBytes)
+        val exif = runCatching { ExifInterface(ByteArrayInputStream(imageBytes)) }.getOrNull()
+        return if (exif != null) {
+            buildExifImageResult(target, exif, xmpDateCreated)
+        } else {
+            buildReadOnlyImageResult(target, imageBytes, xmpDateCreated)
+        }
+    }
+
+    private fun buildExifImageResult(
+        target: MediaTarget,
+        exif: ExifInterface,
+        xmpDateCreated: String?,
+    ): MetadataReadResult {
+        val latLong = exif.latLong
+        val timestampEntries = buildList {
+            add(entry(ExifInterface.TAG_DATETIME_ORIGINAL, "DateTimeOriginal", exif, MetadataGroup.TIMESTAMPS, editable = true))
+            add(entry(ExifInterface.TAG_OFFSET_TIME_ORIGINAL, "OffsetTimeOriginal", exif, MetadataGroup.TIMESTAMPS, editable = false))
+            add(entry(ExifInterface.TAG_SUBSEC_TIME_ORIGINAL, "SubSecTimeOriginal", exif, MetadataGroup.TIMESTAMPS, editable = false))
+            add(entry(ExifInterface.TAG_DATETIME_DIGITIZED, "DateTimeDigitized", exif, MetadataGroup.TIMESTAMPS, editable = true))
+            add(entry(ExifInterface.TAG_OFFSET_TIME_DIGITIZED, "OffsetTimeDigitized", exif, MetadataGroup.TIMESTAMPS, editable = false))
+            add(entry(ExifInterface.TAG_SUBSEC_TIME_DIGITIZED, "SubSecTimeDigitized", exif, MetadataGroup.TIMESTAMPS, editable = false))
+            add(entry(ExifInterface.TAG_DATETIME, "DateTime", exif, MetadataGroup.TIMESTAMPS, editable = false))
+            add(entry(ExifInterface.TAG_OFFSET_TIME, "OffsetTime", exif, MetadataGroup.TIMESTAMPS, editable = false))
+            add(entry(ExifInterface.TAG_SUBSEC_TIME, "SubSecTime", exif, MetadataGroup.TIMESTAMPS, editable = false))
+            xmpDateCreated?.let {
+                add(MetadataEntry("xmpDateCreated", "XMP DateCreated", it, false, MetadataGroup.TIMESTAMPS))
             }
-            val deviceEntries = listOf(
-                entry(ExifInterface.TAG_MAKE, "Make", exif, MetadataGroup.DEVICE, editable = false),
-                entry(ExifInterface.TAG_MODEL, "Model", exif, MetadataGroup.DEVICE, editable = false),
-                entry(ExifInterface.TAG_LENS_MODEL, "Lens Model", exif, MetadataGroup.DEVICE, editable = false),
-                entry(ExifInterface.TAG_LENS_MAKE, "Lens Make", exif, MetadataGroup.DEVICE, editable = false),
-                entry(ExifInterface.TAG_IMAGE_DESCRIPTION, "Description", exif, MetadataGroup.DEVICE, editable = true),
-                entry(ExifInterface.TAG_ARTIST, "Artist", exif, MetadataGroup.DEVICE, editable = true),
-                entry(ExifInterface.TAG_COPYRIGHT, "Copyright", exif, MetadataGroup.DEVICE, editable = true),
-                entry(ExifInterface.TAG_SOFTWARE, "Software", exif, MetadataGroup.DEVICE, editable = false),
-                entry(ExifInterface.TAG_IMAGE_UNIQUE_ID, "Image Unique ID", exif, MetadataGroup.DEVICE, editable = false),
-                entry(ExifInterface.TAG_USER_COMMENT, "User Comment", exif, MetadataGroup.DEVICE, editable = true),
-            )
-            val locationEntries = buildList {
-                if (latLong != null) {
-                    add(MetadataEntry("latitude", "Latitude", "%.5f".format(Locale.US, latLong[0]), false, MetadataGroup.LOCATION))
-                    add(MetadataEntry("longitude", "Longitude", "%.5f".format(Locale.US, latLong[1]), false, MetadataGroup.LOCATION))
-                }
-                exif.getAltitude(0.0).takeIf { it != 0.0 }?.let {
-                    add(MetadataEntry("altitude", "Altitude", "${"%.1f".format(Locale.US, it)} m", false, MetadataGroup.LOCATION))
-                }
-                attr(exif, ExifInterface.TAG_GPS_DATESTAMP, "GPSDateStamp", MetadataGroup.LOCATION)?.let(::add)
-                attr(exif, ExifInterface.TAG_GPS_TIMESTAMP, "GPSTimeStamp", MetadataGroup.LOCATION)?.let(::add)
-                attr(exif, ExifInterface.TAG_GPS_PROCESSING_METHOD, "GPSProcessingMethod", MetadataGroup.LOCATION)?.let(::add)
+        }
+        val deviceEntries = listOf(
+            entry(ExifInterface.TAG_MAKE, "Make", exif, MetadataGroup.DEVICE, editable = false),
+            entry(ExifInterface.TAG_MODEL, "Model", exif, MetadataGroup.DEVICE, editable = false),
+            entry(ExifInterface.TAG_LENS_MODEL, "Lens Model", exif, MetadataGroup.DEVICE, editable = false),
+            entry(ExifInterface.TAG_LENS_MAKE, "Lens Make", exif, MetadataGroup.DEVICE, editable = false),
+            entry(ExifInterface.TAG_IMAGE_DESCRIPTION, "Description", exif, MetadataGroup.DEVICE, editable = true),
+            entry(ExifInterface.TAG_ARTIST, "Artist", exif, MetadataGroup.DEVICE, editable = true),
+            entry(ExifInterface.TAG_COPYRIGHT, "Copyright", exif, MetadataGroup.DEVICE, editable = true),
+            entry(ExifInterface.TAG_SOFTWARE, "Software", exif, MetadataGroup.DEVICE, editable = false),
+            entry(ExifInterface.TAG_IMAGE_UNIQUE_ID, "Image Unique ID", exif, MetadataGroup.DEVICE, editable = false),
+            entry(ExifInterface.TAG_USER_COMMENT, "User Comment", exif, MetadataGroup.DEVICE, editable = true),
+        )
+        val locationEntries = buildList {
+            if (latLong != null) {
+                add(MetadataEntry("latitude", "Latitude", "%.5f".format(Locale.US, latLong[0]), false, MetadataGroup.LOCATION))
+                add(MetadataEntry("longitude", "Longitude", "%.5f".format(Locale.US, latLong[1]), false, MetadataGroup.LOCATION))
             }
-            val cameraEntries = listOfNotNull(
-                attr(exif, ExifInterface.TAG_F_NUMBER, "F-Number", MetadataGroup.CAMERA),
-                attr(exif, ExifInterface.TAG_EXPOSURE_TIME, "Exposure", MetadataGroup.CAMERA),
-                attr(exif, ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, "ISO", MetadataGroup.CAMERA),
-                attr(exif, ExifInterface.TAG_FOCAL_LENGTH, "Focal Length", MetadataGroup.CAMERA),
-                attr(exif, ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, "35mm Focal Length", MetadataGroup.CAMERA),
-                attr(exif, ExifInterface.TAG_FLASH, "Flash", MetadataGroup.CAMERA),
-                attr(exif, ExifInterface.TAG_WHITE_BALANCE, "White Balance", MetadataGroup.CAMERA),
-                attr(exif, ExifInterface.TAG_ORIENTATION, "Orientation", MetadataGroup.CAMERA)?.copy(
-                    value = orientationLabel(exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_UNDEFINED)),
-                ),
-            )
-            val fileEntries = listOfNotNull(
-                MetadataEntry("mimeType", "MIME Type", target.mimeType ?: "Unknown", false, MetadataGroup.FILE),
-                target.lastModified?.let {
-                    MetadataEntry("lastModified", "Last Modified", formatDisplayDate(it), false, MetadataGroup.FILE)
-                },
-                target.sizeBytes?.let {
-                    MetadataEntry("sizeBytes", "File Size", formatSize(it), false, MetadataGroup.FILE)
-                },
-                formatImageDimensions(exif)?.let {
-                    MetadataEntry("dimensions", "Dimensions", it, false, MetadataGroup.FILE)
-                },
-                attr(exif, ExifInterface.TAG_COLOR_SPACE, "Color Space", MetadataGroup.FILE),
-                attr(exif, ExifInterface.TAG_X_RESOLUTION, "X Resolution", MetadataGroup.FILE),
-                attr(exif, ExifInterface.TAG_Y_RESOLUTION, "Y Resolution", MetadataGroup.FILE),
-                attr(exif, ExifInterface.TAG_RESOLUTION_UNIT, "Resolution Unit", MetadataGroup.FILE),
-            )
-            val sections = mapOf(
-                MetadataGroup.TIMESTAMPS to timestampEntries.filterNotNullOrBlank(),
-                MetadataGroup.DEVICE to deviceEntries.filterNotNullOrBlank(),
-                MetadataGroup.LOCATION to locationEntries.filterNotNullOrBlank(),
-                MetadataGroup.CAMERA to cameraEntries.filterNotNullOrBlank(),
-                MetadataGroup.FILE to fileEntries.filterNotNullOrBlank(),
-            )
-            val captureDate = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
-                ?: exif.getAttribute(ExifInterface.TAG_DATETIME_DIGITIZED)
-                ?: xmpDateCreated
-            val summary = MediaSummary(
+            exif.getAltitude(0.0).takeIf { it != 0.0 }?.let {
+                add(MetadataEntry("altitude", "Altitude", "${"%.1f".format(Locale.US, it)} m", false, MetadataGroup.LOCATION))
+            }
+            attr(exif, ExifInterface.TAG_GPS_DATESTAMP, "GPSDateStamp", MetadataGroup.LOCATION)?.let(::add)
+            attr(exif, ExifInterface.TAG_GPS_TIMESTAMP, "GPSTimeStamp", MetadataGroup.LOCATION)?.let(::add)
+            attr(exif, ExifInterface.TAG_GPS_PROCESSING_METHOD, "GPSProcessingMethod", MetadataGroup.LOCATION)?.let(::add)
+        }
+        val cameraEntries = listOfNotNull(
+            attr(exif, ExifInterface.TAG_F_NUMBER, "F-Number", MetadataGroup.CAMERA),
+            attr(exif, ExifInterface.TAG_EXPOSURE_TIME, "Exposure", MetadataGroup.CAMERA),
+            attr(exif, ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, "ISO", MetadataGroup.CAMERA),
+            attr(exif, ExifInterface.TAG_FOCAL_LENGTH, "Focal Length", MetadataGroup.CAMERA),
+            attr(exif, ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, "35mm Focal Length", MetadataGroup.CAMERA),
+            attr(exif, ExifInterface.TAG_FLASH, "Flash", MetadataGroup.CAMERA),
+            attr(exif, ExifInterface.TAG_WHITE_BALANCE, "White Balance", MetadataGroup.CAMERA),
+            attr(exif, ExifInterface.TAG_ORIENTATION, "Orientation", MetadataGroup.CAMERA)?.copy(
+                value = orientationLabel(exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_UNDEFINED)),
+            ),
+        )
+        val fileEntries = listOfNotNull(
+            MetadataEntry("mimeType", "MIME Type", target.mimeType ?: "Unknown", false, MetadataGroup.FILE),
+            target.lastModified?.let {
+                MetadataEntry("lastModified", "Last Modified", formatDisplayDate(it), false, MetadataGroup.FILE)
+            },
+            target.sizeBytes?.let {
+                MetadataEntry("sizeBytes", "File Size", formatSize(it), false, MetadataGroup.FILE)
+            },
+            formatImageDimensions(exif)?.let {
+                MetadataEntry("dimensions", "Dimensions", it, false, MetadataGroup.FILE)
+            },
+            attr(exif, ExifInterface.TAG_COLOR_SPACE, "Color Space", MetadataGroup.FILE),
+            attr(exif, ExifInterface.TAG_X_RESOLUTION, "X Resolution", MetadataGroup.FILE),
+            attr(exif, ExifInterface.TAG_Y_RESOLUTION, "Y Resolution", MetadataGroup.FILE),
+            attr(exif, ExifInterface.TAG_RESOLUTION_UNIT, "Resolution Unit", MetadataGroup.FILE),
+        )
+        val sections = mapOf(
+            MetadataGroup.TIMESTAMPS to timestampEntries.filterNotNullOrBlank(),
+            MetadataGroup.DEVICE to deviceEntries.filterNotNullOrBlank(),
+            MetadataGroup.LOCATION to locationEntries.filterNotNullOrBlank(),
+            MetadataGroup.CAMERA to cameraEntries.filterNotNullOrBlank(),
+            MetadataGroup.FILE to fileEntries.filterNotNullOrBlank(),
+        )
+        val captureDate = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
+            ?: exif.getAttribute(ExifInterface.TAG_DATETIME_DIGITIZED)
+            ?: xmpDateCreated
+        val editable = target.canWrite && target.isWriteSupportedImage
+        return MetadataReadResult(
+            target = target,
+            summary = MediaSummary(
                 captureDate = captureDate,
                 captureOffset = exif.getAttribute(ExifInterface.TAG_OFFSET_TIME_ORIGINAL)
                     ?: exif.getAttribute(ExifInterface.TAG_OFFSET_TIME_DIGITIZED),
@@ -171,36 +186,73 @@ class AndroidMetadataReader(private val context: Context) : MetadataReader {
                 orientationOrDuration = orientationLabel(
                     exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_UNDEFINED),
                 ),
-            )
-            val draft = EditableMetadataDraft(
+            ),
+            sections = sections,
+            draft = EditableMetadataDraft(
                 dateTimeOriginal = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL).orEmpty(),
                 dateTimeDigitized = exif.getAttribute(ExifInterface.TAG_DATETIME_DIGITIZED).orEmpty(),
                 imageDescription = exif.getAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION).orEmpty(),
                 artist = exif.getAttribute(ExifInterface.TAG_ARTIST).orEmpty(),
                 copyright = exif.getAttribute(ExifInterface.TAG_COPYRIGHT).orEmpty(),
                 userComment = exif.getAttribute(ExifInterface.TAG_USER_COMMENT).orEmpty(),
-            )
-            val editable = target.canWrite && target.isWriteSupportedImage
-            val supportMessage = when {
-                !target.isWriteSupportedImage -> "This image format can be viewed but not written in v1."
-                !target.canWrite -> "This file is available in read-only mode."
-                else -> null
-            }
-            val statusLabel = when {
+            ),
+            isEditable = editable,
+            statusLabel = when {
                 editable -> "Writable EXIF image"
                 !target.isWriteSupportedImage -> "Read-only image format"
                 else -> "Read-only image access"
-            }
-            MetadataReadResult(
-                target = target,
-                summary = summary,
-                sections = sections,
-                draft = draft,
-                isEditable = editable,
-                statusLabel = statusLabel,
-                supportMessage = supportMessage,
-            )
-        }.getOrElse { unsupportedTarget(target) }
+            },
+            supportMessage = when {
+                !target.isWriteSupportedImage -> "This image format can be inspected, but metadata editing is not available."
+                !target.canWrite -> "This file is available in read-only mode."
+                else -> null
+            },
+        )
+    }
+
+    private fun buildReadOnlyImageResult(
+        target: MediaTarget,
+        imageBytes: ByteArray,
+        xmpDateCreated: String?,
+    ): MetadataReadResult {
+        val dimensions = readImageDimensions(imageBytes)
+        val sections = mapOf(
+            MetadataGroup.TIMESTAMPS to listOfNotNull(
+                xmpDateCreated?.let {
+                    MetadataEntry("xmpDateCreated", "XMP DateCreated", it, false, MetadataGroup.TIMESTAMPS)
+                },
+            ),
+            MetadataGroup.DEVICE to emptyList(),
+            MetadataGroup.LOCATION to emptyList(),
+            MetadataGroup.CAMERA to emptyList(),
+            MetadataGroup.FILE to listOfNotNull(
+                MetadataEntry("mimeType", "MIME Type", target.mimeType ?: "Unknown", false, MetadataGroup.FILE),
+                target.lastModified?.let {
+                    MetadataEntry("lastModified", "Last Modified", formatDisplayDate(it), false, MetadataGroup.FILE)
+                },
+                target.sizeBytes?.let {
+                    MetadataEntry("sizeBytes", "File Size", formatSize(it), false, MetadataGroup.FILE)
+                },
+                dimensions?.let {
+                    MetadataEntry("dimensions", "Dimensions", it, false, MetadataGroup.FILE)
+                },
+            ),
+        )
+        return MetadataReadResult(
+            target = target,
+            summary = MediaSummary(
+                captureDate = xmpDateCreated,
+                captureOffset = null,
+                dimensions = dimensions,
+                gps = null,
+                orientationOrDuration = null,
+            ),
+            sections = sections,
+            draft = null,
+            isEditable = false,
+            statusLabel = "Read-only image format",
+            supportMessage = "This image can be inspected, but editable EXIF metadata is not available.",
+        )
     }
 
     private fun readVideo(target: MediaTarget): MetadataReadResult {
@@ -671,17 +723,17 @@ class SyncCaptureDateToolOperation(
         if (!target.isWriteSupportedImage) {
             return ToolPreviewRow(
                 target = target,
-                currentValue = readCurrentExifDate(target),
+                currentValue = readCurrentCaptureDate(target),
                 lastModifiedValue = lastModifiedValue,
                 proposedValue = lastModifiedValue,
                 status = ToolPreviewStatus.UNSUPPORTED,
-                message = "This image format is read-only in v1.",
+                message = null,
             )
         }
         if (!target.canWrite) {
             return ToolPreviewRow(
                 target = target,
-                currentValue = readCurrentExifDate(target),
+                currentValue = readCurrentCaptureDate(target),
                 lastModifiedValue = lastModifiedValue,
                 proposedValue = lastModifiedValue,
                 status = ToolPreviewStatus.UNSUPPORTED,
@@ -690,7 +742,7 @@ class SyncCaptureDateToolOperation(
         }
 
         return try {
-            val currentValue = readCurrentExifDate(target)
+            val currentValue = readCurrentCaptureDate(target)
             val status = DateSyncPlanner.classify(
                 target = target,
                 currentValue = currentValue,
@@ -721,13 +773,15 @@ class SyncCaptureDateToolOperation(
         }
     }
 
-    private fun readCurrentExifDate(target: MediaTarget): String? {
-        openInputStream(target.uri)?.use { inputStream ->
-            val exif = ExifInterface(inputStream)
-            return exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
-                ?: exif.getAttribute(ExifInterface.TAG_DATETIME_DIGITIZED)
-        }
-        return null
+    private fun readCurrentCaptureDate(target: MediaTarget): String? {
+        val imageBytes = openInputStream(target.uri)?.use { it.readBytes() } ?: return null
+        val exifDate = runCatching {
+            ExifInterface(ByteArrayInputStream(imageBytes)).let { exif ->
+                exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
+                    ?: exif.getAttribute(ExifInterface.TAG_DATETIME_DIGITIZED)
+            }
+        }.getOrNull()
+        return exifDate ?: extractXmpDateCreated(target, imageBytes)
     }
 
     private fun openInputStream(uri: Uri) = when (uri.scheme) {
@@ -831,7 +885,7 @@ private fun detectMediaKind(mimeType: String?, displayName: String): MediaKind {
     if (normalizedMime.startsWith("video/")) return MediaKind.VIDEO
     val extension = displayName.substringAfterLast('.', missingDelimiterValue = "").lowercase(Locale.US)
     return when (extension) {
-        "jpg", "jpeg", "png", "webp", "heic", "heif", "dng", "avif" -> MediaKind.IMAGE
+        "jpg", "jpeg", "png", "webp", "gif", "heic", "heif", "dng", "avif" -> MediaKind.IMAGE
         "mp4", "mov", "mkv", "webm", "avi", "3gp" -> MediaKind.VIDEO
         else -> MediaKind.OTHER
     }
@@ -892,6 +946,14 @@ private fun formatImageDimensions(exif: ExifInterface): String? {
     val height = exif.getAttributeInt(ExifInterface.TAG_IMAGE_LENGTH, 0)
         .takeIf { it > 0 }
         ?: exif.getAttributeInt(ExifInterface.TAG_PIXEL_Y_DIMENSION, 0).takeIf { it > 0 }
+    return if (width != null && height != null) "${width} x ${height}" else null
+}
+
+private fun readImageDimensions(imageBytes: ByteArray): String? {
+    val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size, options)
+    val width = options.outWidth.takeIf { it > 0 }
+    val height = options.outHeight.takeIf { it > 0 }
     return if (width != null && height != null) "${width} x ${height}" else null
 }
 

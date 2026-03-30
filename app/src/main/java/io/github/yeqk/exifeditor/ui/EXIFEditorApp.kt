@@ -2142,7 +2142,7 @@ private fun ToolPreviewRow.previewSupportMessage(): String? {
     if (text.isBlank()) return null
     return when {
         status == ToolPreviewStatus.ERROR -> text
-        status == ToolPreviewStatus.UNSUPPORTED -> text
+        status == ToolPreviewStatus.UNSUPPORTED && target.mediaKind != MediaKind.IMAGE -> text
         text.contains("could not be preserved", ignoreCase = true) -> text
         text.contains("could not be restored", ignoreCase = true) -> text
         else -> null
