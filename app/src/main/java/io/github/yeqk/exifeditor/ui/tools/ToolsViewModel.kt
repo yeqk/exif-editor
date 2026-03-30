@@ -9,22 +9,25 @@ import androidx.lifecycle.viewModelScope
 import io.github.yeqk.exifeditor.domain.model.FolderSelection
 import io.github.yeqk.exifeditor.domain.model.FolderToolOperation
 import io.github.yeqk.exifeditor.domain.model.FolderTreeScanner
-import io.github.yeqk.exifeditor.domain.model.MediaTarget
 import io.github.yeqk.exifeditor.domain.model.ToolCatalog
 import io.github.yeqk.exifeditor.domain.model.ToolDefinition
 import io.github.yeqk.exifeditor.domain.model.ToolPreviewRow
 import io.github.yeqk.exifeditor.domain.model.ToolPreviewStatus
 import io.github.yeqk.exifeditor.domain.model.ToolRunConfig
+import io.github.yeqk.exifeditor.domain.model.ToolRunPhase
+import io.github.yeqk.exifeditor.domain.model.ToolRunProgress
 import io.github.yeqk.exifeditor.domain.model.ToolRunSummary
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class DateSyncToolUiState(
     val folderSelection: FolderSelection? = null,
     val config: ToolRunConfig = ToolRunConfig(includeImages = true, includeVideos = false),
     val isRunning: Boolean = false,
+    val progress: ToolRunProgress? = null,
     val summary: ToolRunSummary? = null,
     val rows: List<ToolPreviewRow> = emptyList(),
-    val lastScannedTargets: List<MediaTarget> = emptyList(),
     val previewSignature: String? = null,
     val showApplyConfirmation: Boolean = false,
 ) {
@@ -37,6 +40,9 @@ data class DateSyncToolUiState(
         get() = !isRunning &&
             hasFreshPreview &&
             rows.any { it.status == ToolPreviewStatus.WILL_CHANGE }
+
+    val pendingChangeCount: Int
+        get() = rows.count { it.status == ToolPreviewStatus.WILL_CHANGE }
 }
 
 class ToolsViewModel(
@@ -84,34 +90,48 @@ class ToolsViewModel(
     fun runDryRun() {
         val folder = dateSyncState.folderSelection
         if (folder == null) {
-            message = "Choose a folder before running a dry run."
+            message = "Choose a folder before previewing changes."
             return
         }
-        dateSyncState = dateSyncState.copy(isRunning = true, showApplyConfirmation = false)
+        val config = dateSyncState.config
+        dateSyncState = dateSyncState.copy(
+            isRunning = true,
+            progress = ToolRunProgress(phase = ToolRunPhase.SCANNING),
+            showApplyConfirmation = false,
+        )
         viewModelScope.launch {
             runCatching {
-                val targets = folderTreeScanner.scan(folder, dateSyncState.config)
-                val runResult = folderToolOperation.preview(targets, dateSyncState.config)
+                val targets = folderTreeScanner.scan(folder, config)
+                updateProgress(
+                    ToolRunProgress(
+                        phase = ToolRunPhase.PREVIEWING,
+                        processedCount = 0,
+                        totalCount = targets.size,
+                    ),
+                )
+                val runResult = folderToolOperation.preview(targets, config) { progress ->
+                    updateProgress(progress)
+                }
                 dateSyncState.copy(
                     isRunning = false,
+                    progress = null,
                     summary = runResult.summary,
                     rows = runResult.rows,
-                    lastScannedTargets = targets,
-                    previewSignature = dateSyncState.config.signature(folder.uri),
+                    previewSignature = config.signature(folder.uri),
                 )
             }.onSuccess { updatedState ->
                 dateSyncState = updatedState
-                message = "Dry run complete."
+                message = buildPreviewCompleteMessage(updatedState.summary)
             }.onFailure { error ->
-                dateSyncState = dateSyncState.copy(isRunning = false)
-                message = error.message ?: "Dry run failed."
+                dateSyncState = dateSyncState.copy(isRunning = false, progress = null)
+                message = error.message ?: "Preview failed."
             }
         }
     }
 
     fun requestApply() {
         if (!dateSyncState.canApply) {
-            message = "Run a fresh dry run before applying changes."
+            message = "Run a fresh preview before applying changes."
             return
         }
         dateSyncState = dateSyncState.copy(showApplyConfirmation = true)
@@ -127,23 +147,43 @@ class ToolsViewModel(
             return
         }
 
-        val targets = dateSyncState.lastScannedTargets
+        val rows = dateSyncState.rows
         val config = dateSyncState.config
-        val appliedCount = dateSyncState.rows.count { it.status == ToolPreviewStatus.WILL_CHANGE }
-        dateSyncState = dateSyncState.copy(isRunning = true, showApplyConfirmation = false)
+        dateSyncState = dateSyncState.copy(
+            isRunning = true,
+            progress = ToolRunProgress(
+                phase = ToolRunPhase.APPLYING,
+                processedCount = 0,
+                totalCount = dateSyncState.pendingChangeCount,
+            ),
+            showApplyConfirmation = false,
+        )
         viewModelScope.launch {
             runCatching {
-                folderToolOperation.apply(targets, config)
+                folderToolOperation.apply(rows, config) { progress ->
+                    updateProgress(progress)
+                }
             }.onSuccess { result ->
+                val appliedCount = rows.zip(result.rows)
+                    .count { (before, after) ->
+                        before.status == ToolPreviewStatus.WILL_CHANGE &&
+                            after.status == ToolPreviewStatus.NO_CHANGE
+                    }
+                val failedCount = rows.zip(result.rows)
+                    .count { (before, after) ->
+                        before.status == ToolPreviewStatus.WILL_CHANGE &&
+                            after.status == ToolPreviewStatus.ERROR
+                    }
                 dateSyncState = dateSyncState.copy(
                     isRunning = false,
+                    progress = null,
                     summary = result.summary,
                     rows = result.rows,
                     previewSignature = dateSyncState.currentSignature(),
                 )
-                message = "Applied changes to $appliedCount file(s)."
+                message = buildApplyCompleteMessage(appliedCount, failedCount)
             }.onFailure { error ->
-                dateSyncState = dateSyncState.copy(isRunning = false)
+                dateSyncState = dateSyncState.copy(isRunning = false, progress = null)
                 message = error.message ?: "Applying metadata updates failed."
             }
         }
@@ -154,10 +194,33 @@ class ToolsViewModel(
     }
 
     private fun DateSyncToolUiState.withoutPreview(): DateSyncToolUiState = copy(
+        progress = null,
         summary = null,
         rows = emptyList(),
-        lastScannedTargets = emptyList(),
         previewSignature = null,
         showApplyConfirmation = false,
     )
+
+    private suspend fun updateProgress(progress: ToolRunProgress) {
+        withContext(Dispatchers.Main.immediate) {
+            dateSyncState = dateSyncState.copy(progress = progress)
+        }
+    }
+
+    private fun buildPreviewCompleteMessage(summary: ToolRunSummary?): String {
+        val pendingCount = summary?.willChangeCount ?: 0
+        return if (pendingCount == 0) {
+            "Preview complete. No files need changes."
+        } else {
+            "Preview complete. $pendingCount file(s) need changes."
+        }
+    }
+
+    private fun buildApplyCompleteMessage(appliedCount: Int, failedCount: Int): String {
+        return when {
+            failedCount > 0 && appliedCount > 0 -> "Updated $appliedCount file(s). $failedCount could not be updated."
+            failedCount > 0 -> "$failedCount file(s) could not be updated."
+            else -> "Applied changes to $appliedCount file(s)."
+        }
+    }
 }

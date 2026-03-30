@@ -32,11 +32,16 @@ import io.github.yeqk.exifeditor.domain.model.MetadataWriter
 import io.github.yeqk.exifeditor.domain.model.ToolPreviewRow
 import io.github.yeqk.exifeditor.domain.model.ToolPreviewStatus
 import io.github.yeqk.exifeditor.domain.model.ToolRunConfig
+import io.github.yeqk.exifeditor.domain.model.ToolRunPhase
+import io.github.yeqk.exifeditor.domain.model.ToolRunProgress
 import io.github.yeqk.exifeditor.domain.model.ToolRunResult
 import io.github.yeqk.exifeditor.domain.model.ToolRunSummary
 import io.github.yeqk.exifeditor.domain.model.WriteResult
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -49,6 +54,8 @@ private val writableMimeTypes = setOf("image/jpeg", "image/png", "image/webp")
 private val writableExtensions = setOf("jpg", "jpeg", "png", "webp")
 private val writableVideoMimeTypes = setOf("video/mp4", "video/quicktime", "video/3gpp", "video/3gpp2")
 private val writableVideoExtensions = setOf("mp4", "m4v", "mov", "qt", "3gp", "3g2")
+private const val previewBatchSize = 24
+private const val applyBatchSize = 12
 
 class AndroidMetadataReader(private val context: Context) : MetadataReader {
     private val resolver: ContentResolver = context.contentResolver
@@ -450,25 +457,24 @@ class AndroidFolderTreeScanner(private val context: Context) : FolderTreeScanner
         withContext(Dispatchers.IO) {
             val root = DocumentFile.fromTreeUri(context, folder.uri) ?: return@withContext emptyList()
             val results = mutableListOf<MediaTarget>()
-            collectFiles(root, config.recursive, results)
-            return@withContext results.filter { target ->
-                when (target.mediaKind) {
-                    MediaKind.IMAGE -> config.includeImages
-                    MediaKind.VIDEO -> config.includeVideos
-                    MediaKind.OTHER -> false
-                }
-            }.sortedBy { it.displayName.lowercase(Locale.US) }
+            collectFiles(root, config, results)
+            return@withContext results.sortedBy { it.displayName.lowercase(Locale.US) }
         }
 
     private fun collectFiles(
         current: DocumentFile,
-        recursive: Boolean,
+        config: ToolRunConfig,
         results: MutableList<MediaTarget>,
     ) {
         current.listFiles().forEach { file ->
             when {
-                file.isDirectory && recursive -> collectFiles(file, recursive, results)
-                file.isFile -> results += buildTreeTarget(context, file)
+                file.isDirectory && config.recursive -> collectFiles(file, config, results)
+                file.isFile -> {
+                    val target = buildTreeTarget(context, file)
+                    if (target.matches(config)) {
+                        results += target
+                    }
+                }
             }
         }
     }
@@ -480,28 +486,70 @@ class SyncCaptureDateToolOperation(
 ) : FolderToolOperation {
     private val resolver: ContentResolver = context.contentResolver
 
-    override suspend fun preview(targets: List<MediaTarget>, config: ToolRunConfig): ToolRunResult =
+    override suspend fun preview(
+        targets: List<MediaTarget>,
+        config: ToolRunConfig,
+        onProgress: suspend (ToolRunProgress) -> Unit,
+    ): ToolRunResult =
         withContext(Dispatchers.IO) {
-            val rows = targets.map { target -> buildPreviewRow(target) }
+            val rows = ArrayList<ToolPreviewRow>(targets.size)
+            onProgress(ToolRunProgress(phase = ToolRunPhase.PREVIEWING, processedCount = 0, totalCount = targets.size))
+            targets.chunked(previewBatchSize).forEach { batch ->
+                currentCoroutineContext().ensureActive()
+                batch.forEach { target ->
+                    rows += buildPreviewRow(target)
+                }
+                onProgress(
+                    ToolRunProgress(
+                        phase = ToolRunPhase.PREVIEWING,
+                        processedCount = rows.size,
+                        totalCount = targets.size,
+                    ),
+                )
+                yield()
+            }
             ToolRunResult(rows, summarize(rows))
         }
 
-    override suspend fun apply(targets: List<MediaTarget>, config: ToolRunConfig): ToolRunResult =
+    override suspend fun apply(
+        rows: List<ToolPreviewRow>,
+        config: ToolRunConfig,
+        onProgress: suspend (ToolRunProgress) -> Unit,
+    ): ToolRunResult =
         withContext(Dispatchers.IO) {
-            val preview = preview(targets, config)
-            preview.rows.filter { it.status == ToolPreviewStatus.WILL_CHANGE }.forEach { row ->
-                val proposedValue = row.proposedValue ?: return@forEach
-                val draft = EditableMetadataDraft(
-                    dateTimeOriginal = proposedValue,
-                    dateTimeDigitized = proposedValue,
+            val updatedRows = rows.toMutableList()
+            val actionableRows = rows.withIndex().filter { it.value.status == ToolPreviewStatus.WILL_CHANGE }
+            var processedCount = 0
+
+            onProgress(ToolRunProgress(phase = ToolRunPhase.APPLYING, processedCount = 0, totalCount = actionableRows.size))
+
+            actionableRows.chunked(applyBatchSize).forEach { batch ->
+                currentCoroutineContext().ensureActive()
+                batch.forEach { indexedRow ->
+                    val proposedValue = indexedRow.value.proposedValue ?: return@forEach
+                    val draft = EditableMetadataDraft(
+                        dateTimeOriginal = proposedValue,
+                        dateTimeDigitized = proposedValue,
+                    )
+                    val writeResult = metadataWriter.write(
+                        indexedRow.value.target,
+                        draft,
+                        preserveLastModified = config.preserveLastModified,
+                    )
+                    updatedRows[indexedRow.index] = indexedRow.value.afterApply(writeResult)
+                    processedCount += 1
+                }
+                onProgress(
+                    ToolRunProgress(
+                        phase = ToolRunPhase.APPLYING,
+                        processedCount = processedCount,
+                        totalCount = actionableRows.size,
+                    ),
                 )
-                metadataWriter.write(
-                    row.target,
-                    draft,
-                    preserveLastModified = config.preserveLastModified,
-                )
+                yield()
             }
-            preview(targets, config)
+
+            ToolRunResult(updatedRows, summarize(updatedRows))
         }
 
     private fun buildPreviewRow(target: MediaTarget): ToolPreviewRow {
@@ -596,6 +644,30 @@ class SyncCaptureDateToolOperation(
                 ?: exif.getAttribute(ExifInterface.TAG_DATETIME_DIGITIZED)
         }
         return null
+    }
+}
+
+private fun MediaTarget.matches(config: ToolRunConfig): Boolean {
+    return when (mediaKind) {
+        MediaKind.IMAGE -> config.includeImages
+        MediaKind.VIDEO -> config.includeVideos
+        MediaKind.OTHER -> false
+    }
+}
+
+private fun ToolPreviewRow.afterApply(writeResult: WriteResult): ToolPreviewRow {
+    return if (writeResult.success) {
+        copy(
+            currentValue = proposedValue,
+            proposedValue = null,
+            status = ToolPreviewStatus.NO_CHANGE,
+            message = writeResult.message,
+        )
+    } else {
+        copy(
+            status = ToolPreviewStatus.ERROR,
+            message = writeResult.message,
+        )
     }
 }
 

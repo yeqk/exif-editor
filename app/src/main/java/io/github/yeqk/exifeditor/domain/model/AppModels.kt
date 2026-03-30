@@ -116,6 +116,18 @@ data class ToolRunConfig(
     }
 }
 
+enum class ToolRunPhase {
+    SCANNING,
+    PREVIEWING,
+    APPLYING,
+}
+
+data class ToolRunProgress(
+    val phase: ToolRunPhase,
+    val processedCount: Int = 0,
+    val totalCount: Int? = null,
+)
+
 enum class ToolPreviewStatus(val label: String) {
     WILL_CHANGE("Will change"),
     NO_CHANGE("No change"),
@@ -163,8 +175,17 @@ interface FolderTreeScanner {
 }
 
 interface FolderToolOperation {
-    suspend fun preview(targets: List<MediaTarget>, config: ToolRunConfig): ToolRunResult
-    suspend fun apply(targets: List<MediaTarget>, config: ToolRunConfig): ToolRunResult
+    suspend fun preview(
+        targets: List<MediaTarget>,
+        config: ToolRunConfig,
+        onProgress: suspend (ToolRunProgress) -> Unit = {},
+    ): ToolRunResult
+
+    suspend fun apply(
+        rows: List<ToolPreviewRow>,
+        config: ToolRunConfig,
+        onProgress: suspend (ToolRunProgress) -> Unit = {},
+    ): ToolRunResult
 }
 
 fun EditableMetadataDraft.differsFrom(other: EditableMetadataDraft): Boolean = this != other

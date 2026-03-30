@@ -48,6 +48,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -98,6 +99,8 @@ import io.github.yeqk.exifeditor.domain.model.MetadataReadResult
 import io.github.yeqk.exifeditor.domain.model.ToolCatalog
 import io.github.yeqk.exifeditor.domain.model.ToolPreviewRow
 import io.github.yeqk.exifeditor.domain.model.ToolPreviewStatus
+import io.github.yeqk.exifeditor.domain.model.ToolRunPhase
+import io.github.yeqk.exifeditor.domain.model.ToolRunProgress
 import io.github.yeqk.exifeditor.domain.model.ToolRunSummary
 import io.github.yeqk.exifeditor.ui.inspect.InspectEditUiState
 import io.github.yeqk.exifeditor.ui.inspect.InspectEditViewModel
@@ -1550,6 +1553,7 @@ private fun DateSyncToolScreen(
                 hasFreshPreview = state.hasFreshPreview,
                 canApply = state.canApply,
                 isRunning = state.isRunning,
+                progress = state.progress,
                 onPreserveLastModifiedChanged = onPreserveLastModifiedChanged,
                 onRunDryRun = onRunDryRun,
                 onApplyRequested = onApplyRequested,
@@ -1562,6 +1566,7 @@ private fun DateSyncToolScreen(
             item {
                 ResultsToggleCard(
                     resultCount = state.rows.size,
+                    enabled = !state.isRunning,
                     onOpenResults = { showResultsDialog = true },
                 )
             }
@@ -1627,10 +1632,14 @@ private fun RunModeCard(
     hasFreshPreview: Boolean,
     canApply: Boolean,
     isRunning: Boolean,
+    progress: ToolRunProgress?,
     onPreserveLastModifiedChanged: (Boolean) -> Unit,
     onRunDryRun: () -> Unit,
     onApplyRequested: () -> Unit,
 ) {
+    val isApplying = progress?.phase == ToolRunPhase.APPLYING
+    val showApplyButton = canApply || isApplying
+
     ElevatedCard {
         Column(
             modifier = Modifier.padding(18.dp),
@@ -1646,24 +1655,6 @@ private fun RunModeCard(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                StepCard(
-                    modifier = Modifier.weight(1f),
-                    step = "Step 1",
-                    title = "Preview",
-                    body = "Check which files would be updated before anything is written.",
-                )
-                StepCard(
-                    modifier = Modifier.weight(1f),
-                    step = "Step 2",
-                    title = "Apply",
-                    body = "Shown only when the latest preview finds files that still need capture dates.",
-                    highlighted = canApply,
-                )
-            }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1682,6 +1673,9 @@ private fun RunModeCard(
                     )
                 }
             }
+            progress?.let { activeProgress ->
+                ProgressCard(progress = activeProgress)
+            }
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1691,23 +1685,42 @@ private fun RunModeCard(
                     enabled = !isRunning,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    if (isRunning) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimary,
-                        )
+                    if (isRunning && !isApplying) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                            )
+                            Text("Previewing...")
+                        }
                     } else {
                         Text("Preview changes")
                     }
                 }
-                if (canApply) {
+                if (showApplyButton) {
                     OutlinedButton(
                         onClick = onApplyRequested,
-                        enabled = !isRunning,
+                        enabled = canApply && !isRunning,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("Apply changes")
+                        if (isApplying) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                                Text("Applying...")
+                            }
+                        } else {
+                            Text("Apply changes")
+                        }
                     }
                 }
             }
@@ -1723,54 +1736,32 @@ private fun RunModeCard(
 }
 
 @Composable
-private fun StepCard(
-    step: String,
-    title: String,
-    body: String,
-    modifier: Modifier = Modifier,
-    highlighted: Boolean = false,
-) {
+private fun ProgressCard(progress: ToolRunProgress) {
+    val progressValue = remember(progress) { progress.fractionOrNull() }
+
     Surface(
-        modifier = modifier,
         shape = RoundedCornerShape(16.dp),
-        color = if (highlighted) {
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f)
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.5f)
-        },
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
-                text = step,
-                style = MaterialTheme.typography.labelMedium,
-                color = if (highlighted) {
-                    MaterialTheme.colorScheme.onPrimaryContainer
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
+                text = progress.label(),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
             )
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = if (highlighted) {
-                    MaterialTheme.colorScheme.onPrimaryContainer
-                } else {
-                    MaterialTheme.colorScheme.onSurface
-                },
-            )
-            Text(
-                text = body,
-                style = MaterialTheme.typography.bodySmall,
-                color = if (highlighted) {
-                    MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.82f)
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-            )
+            if (progressValue != null) {
+                LinearProgressIndicator(
+                    progress = { progressValue },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            } else {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
         }
     }
 }
@@ -1797,6 +1788,7 @@ private fun SummaryCard(summary: ToolRunSummary) {
 @Composable
 private fun ResultsToggleCard(
     resultCount: Int,
+    enabled: Boolean,
     onOpenResults: () -> Unit,
 ) {
     ElevatedCard {
@@ -1811,6 +1803,7 @@ private fun ResultsToggleCard(
             )
             OutlinedButton(
                 onClick = onOpenResults,
+                enabled = enabled,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text("View $resultCount result(s)")
@@ -2017,5 +2010,33 @@ private fun formatSize(sizeBytes: Long): String {
     return when {
         kb < 1024 -> String.format(Locale.US, "%.1f KB", kb)
         else -> String.format(Locale.US, "%.1f MB", kb / 1024.0)
+    }
+}
+
+private fun ToolRunProgress.fractionOrNull(): Float? {
+    val total = totalCount?.takeIf { it > 0 } ?: return null
+    return (processedCount.coerceIn(0, total).toFloat() / total.toFloat())
+}
+
+private fun ToolRunProgress.label(): String {
+    return when (phase) {
+        ToolRunPhase.SCANNING -> "Scanning the selected folder..."
+        ToolRunPhase.PREVIEWING -> {
+            val total = totalCount ?: return "Previewing image metadata..."
+            if (total == 0) {
+                "Previewing image metadata..."
+            } else {
+                "Previewing $processedCount of $total image file(s)..."
+            }
+        }
+
+        ToolRunPhase.APPLYING -> {
+            val total = totalCount ?: return "Applying metadata changes..."
+            if (total == 0) {
+                "Applying metadata changes..."
+            } else {
+                "Applying changes to $processedCount of $total image file(s)..."
+            }
+        }
     }
 }
