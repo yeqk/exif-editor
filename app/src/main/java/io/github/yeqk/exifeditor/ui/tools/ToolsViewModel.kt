@@ -174,6 +174,12 @@ class ToolsViewModel(
                         before.status == ToolPreviewStatus.WILL_CHANGE &&
                             after.status == ToolPreviewStatus.ERROR
                     }
+                val preserveWarningCount = rows.zip(result.rows)
+                    .count { (before, after) ->
+                        before.status == ToolPreviewStatus.WILL_CHANGE &&
+                            after.status == ToolPreviewStatus.NO_CHANGE &&
+                            after.hasLastModifiedPreserveWarning()
+                    }
                 dateSyncState = dateSyncState.copy(
                     isRunning = false,
                     progress = null,
@@ -181,7 +187,11 @@ class ToolsViewModel(
                     rows = result.rows,
                     previewSignature = dateSyncState.currentSignature(),
                 )
-                message = buildApplyCompleteMessage(appliedCount, failedCount)
+                message = buildApplyCompleteMessage(
+                    appliedCount = appliedCount,
+                    failedCount = failedCount,
+                    preserveWarningCount = preserveWarningCount,
+                )
             }.onFailure { error ->
                 dateSyncState = dateSyncState.copy(isRunning = false, progress = null)
                 message = error.message ?: "Applying metadata updates failed."
@@ -216,11 +226,31 @@ class ToolsViewModel(
         }
     }
 
-    private fun buildApplyCompleteMessage(appliedCount: Int, failedCount: Int): String {
+    private fun buildApplyCompleteMessage(
+        appliedCount: Int,
+        failedCount: Int,
+        preserveWarningCount: Int,
+    ): String {
         return when {
-            failedCount > 0 && appliedCount > 0 -> "Updated $appliedCount file(s). $failedCount could not be updated."
-            failedCount > 0 -> "$failedCount file(s) could not be updated."
-            else -> "Applied changes to $appliedCount file(s)."
+            failedCount > 0 && appliedCount > 0 ->
+                "Updated $appliedCount file(s). $failedCount could not be updated.${preserveWarningSuffix(preserveWarningCount)}"
+            failedCount > 0 ->
+                "$failedCount file(s) could not be updated.${preserveWarningSuffix(preserveWarningCount)}"
+            else -> "Applied changes to $appliedCount file(s).${preserveWarningSuffix(preserveWarningCount)}"
         }
+    }
+
+    private fun preserveWarningSuffix(count: Int): String {
+        return if (count > 0) {
+            " Original modified time could not be preserved for $count file(s)."
+        } else {
+            ""
+        }
+    }
+
+    private fun ToolPreviewRow.hasLastModifiedPreserveWarning(): Boolean {
+        val text = message.orEmpty()
+        return text.contains("could not be preserved", ignoreCase = true) ||
+            text.contains("could not be restored", ignoreCase = true)
     }
 }

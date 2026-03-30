@@ -42,13 +42,20 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.OffsetDateTime
 import java.time.ZoneId
+import java.time.format.DateTimeParseException
+import java.net.URLConnection
 import java.util.Date
 import java.util.Locale
+import java.util.zip.InflaterInputStream
 
 private val writableMimeTypes = setOf("image/jpeg", "image/png", "image/webp")
 private val writableExtensions = setOf("jpg", "jpeg", "png", "webp")
@@ -70,20 +77,27 @@ class AndroidMetadataReader(private val context: Context) : MetadataReader {
     }
 
     private fun readImage(target: MediaTarget): MetadataReadResult {
-        return resolver.openInputStream(target.uri)?.use { inputStream ->
-            val exif = ExifInterface(inputStream)
+        val imageBytes = openInputStream(target.uri)?.use { inputStream ->
+            inputStream.readBytes()
+        } ?: return unsupportedTarget(target)
+        return runCatching {
+            val exif = ExifInterface(ByteArrayInputStream(imageBytes))
+            val xmpDateCreated = extractXmpDateCreated(target, imageBytes)
             val latLong = exif.latLong
-            val timestampEntries = listOf(
-                entry(ExifInterface.TAG_DATETIME_ORIGINAL, "DateTimeOriginal", exif, MetadataGroup.TIMESTAMPS, editable = true),
-                entry(ExifInterface.TAG_OFFSET_TIME_ORIGINAL, "OffsetTimeOriginal", exif, MetadataGroup.TIMESTAMPS, editable = false),
-                entry(ExifInterface.TAG_SUBSEC_TIME_ORIGINAL, "SubSecTimeOriginal", exif, MetadataGroup.TIMESTAMPS, editable = false),
-                entry(ExifInterface.TAG_DATETIME_DIGITIZED, "DateTimeDigitized", exif, MetadataGroup.TIMESTAMPS, editable = true),
-                entry(ExifInterface.TAG_OFFSET_TIME_DIGITIZED, "OffsetTimeDigitized", exif, MetadataGroup.TIMESTAMPS, editable = false),
-                entry(ExifInterface.TAG_SUBSEC_TIME_DIGITIZED, "SubSecTimeDigitized", exif, MetadataGroup.TIMESTAMPS, editable = false),
-                entry(ExifInterface.TAG_DATETIME, "DateTime", exif, MetadataGroup.TIMESTAMPS, editable = false),
-                entry(ExifInterface.TAG_OFFSET_TIME, "OffsetTime", exif, MetadataGroup.TIMESTAMPS, editable = false),
-                entry(ExifInterface.TAG_SUBSEC_TIME, "SubSecTime", exif, MetadataGroup.TIMESTAMPS, editable = false),
-            )
+            val timestampEntries = buildList {
+                add(entry(ExifInterface.TAG_DATETIME_ORIGINAL, "DateTimeOriginal", exif, MetadataGroup.TIMESTAMPS, editable = true))
+                add(entry(ExifInterface.TAG_OFFSET_TIME_ORIGINAL, "OffsetTimeOriginal", exif, MetadataGroup.TIMESTAMPS, editable = false))
+                add(entry(ExifInterface.TAG_SUBSEC_TIME_ORIGINAL, "SubSecTimeOriginal", exif, MetadataGroup.TIMESTAMPS, editable = false))
+                add(entry(ExifInterface.TAG_DATETIME_DIGITIZED, "DateTimeDigitized", exif, MetadataGroup.TIMESTAMPS, editable = true))
+                add(entry(ExifInterface.TAG_OFFSET_TIME_DIGITIZED, "OffsetTimeDigitized", exif, MetadataGroup.TIMESTAMPS, editable = false))
+                add(entry(ExifInterface.TAG_SUBSEC_TIME_DIGITIZED, "SubSecTimeDigitized", exif, MetadataGroup.TIMESTAMPS, editable = false))
+                add(entry(ExifInterface.TAG_DATETIME, "DateTime", exif, MetadataGroup.TIMESTAMPS, editable = false))
+                add(entry(ExifInterface.TAG_OFFSET_TIME, "OffsetTime", exif, MetadataGroup.TIMESTAMPS, editable = false))
+                add(entry(ExifInterface.TAG_SUBSEC_TIME, "SubSecTime", exif, MetadataGroup.TIMESTAMPS, editable = false))
+                xmpDateCreated?.let {
+                    add(MetadataEntry("xmpDateCreated", "XMP DateCreated", it, false, MetadataGroup.TIMESTAMPS))
+                }
+            }
             val deviceEntries = listOf(
                 entry(ExifInterface.TAG_MAKE, "Make", exif, MetadataGroup.DEVICE, editable = false),
                 entry(ExifInterface.TAG_MODEL, "Model", exif, MetadataGroup.DEVICE, editable = false),
@@ -145,6 +159,7 @@ class AndroidMetadataReader(private val context: Context) : MetadataReader {
             )
             val captureDate = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
                 ?: exif.getAttribute(ExifInterface.TAG_DATETIME_DIGITIZED)
+                ?: xmpDateCreated
             val summary = MediaSummary(
                 captureDate = captureDate,
                 captureOffset = exif.getAttribute(ExifInterface.TAG_OFFSET_TIME_ORIGINAL)
@@ -185,13 +200,17 @@ class AndroidMetadataReader(private val context: Context) : MetadataReader {
                 statusLabel = statusLabel,
                 supportMessage = supportMessage,
             )
-        } ?: unsupportedTarget(target)
+        }.getOrElse { unsupportedTarget(target) }
     }
 
     private fun readVideo(target: MediaTarget): MetadataReadResult {
         val retriever = MediaMetadataRetriever()
         return try {
-            retriever.setDataSource(context, target.uri)
+            if (target.uri.scheme == ContentResolver.SCHEME_FILE) {
+                retriever.setDataSource(requireFilePath(target.uri))
+            } else {
+                retriever.setDataSource(context, target.uri)
+            }
             val width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
             val height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
             val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
@@ -273,6 +292,11 @@ class AndroidMetadataReader(private val context: Context) : MetadataReader {
             supportMessage = "This file type is not supported yet.",
         )
     }
+
+    private fun openInputStream(uri: Uri) = when (uri.scheme) {
+        ContentResolver.SCHEME_FILE -> FileInputStream(File(requireFilePath(uri)))
+        else -> resolver.openInputStream(uri)
+    }
 }
 
 class AndroidMetadataWriter(private val context: Context) : MetadataWriter {
@@ -311,22 +335,22 @@ class AndroidMetadataWriter(private val context: Context) : MetadataWriter {
 
             return@withContext try {
                 val originalLastModified = target.lastModified
-                resolver.openFileDescriptor(target.uri, "rw")?.use { parcelFileDescriptor ->
-                    val exif = ExifInterface(parcelFileDescriptor.fileDescriptor)
-                    exif.setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, normalizedOrNull(draft.dateTimeOriginal))
-                    exif.setAttribute(ExifInterface.TAG_DATETIME_DIGITIZED, normalizedOrNull(draft.dateTimeDigitized))
-                    exif.setAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION, normalizedOrNull(draft.imageDescription))
-                    exif.setAttribute(ExifInterface.TAG_ARTIST, normalizedOrNull(draft.artist))
-                    exif.setAttribute(ExifInterface.TAG_COPYRIGHT, normalizedOrNull(draft.copyright))
-                    exif.setAttribute(ExifInterface.TAG_USER_COMMENT, normalizedOrNull(draft.userComment))
-                    exif.saveAttributes()
-                } ?: return@withContext WriteResult(false, "The selected file could not be opened for writing.")
+                writeImageExif(target, draft)
                 val restoreMessage = if (preserveLastModified) {
                     restoreLastModified(target, originalLastModified)
                 } else {
                     null
                 }
-                WriteResult(true, buildWriteSuccessMessage("Metadata saved.", restoreMessage))
+                WriteResult(
+                    success = true,
+                    message = buildWriteSuccessMessage("Metadata saved.", restoreMessage),
+                    updatedLastModified = buildSingleTarget(context, target.uri).lastModified,
+                    lastModifiedPreserved = if (preserveLastModified && originalLastModified != null) {
+                        restoreMessage == null
+                    } else {
+                        null
+                    },
+                )
             } catch (error: IOException) {
                 WriteResult(false, error.message ?: "Saving metadata failed.")
             } catch (error: SecurityException) {
@@ -350,7 +374,7 @@ class AndroidMetadataWriter(private val context: Context) : MetadataWriter {
 
         return try {
             val originalLastModified = target.lastModified
-            resolver.openInputStream(target.uri)?.use { input ->
+            openInputStream(target.uri)?.use { input ->
                 FileOutputStream(sourceTemp).use { output -> input.copyTo(output) }
             } ?: return WriteResult(false, "The selected video could not be opened for reading.")
 
@@ -375,27 +399,23 @@ class AndroidMetadataWriter(private val context: Context) : MetadataWriter {
                 }
             }
 
-            resolver.openFileDescriptor(target.uri, "rw")?.use { parcelFileDescriptor ->
-                FileOutputStream(parcelFileDescriptor.fileDescriptor).channel.use { destination ->
-                    destination.truncate(0)
-                    destination.position(0)
-                    FileInputStream(outputTemp).channel.use { source ->
-                        var copied = 0L
-                        val size = source.size()
-                        while (copied < size) {
-                            copied += source.transferTo(copied, size - copied, destination)
-                        }
-                    }
-                    destination.force(true)
-                }
-            } ?: return WriteResult(false, "The selected video could not be opened for writing.")
+            writeVideoBytes(target, outputTemp)
 
             val restoreMessage = if (preserveLastModified) {
                 restoreLastModified(target, originalLastModified)
             } else {
                 null
             }
-            WriteResult(true, buildWriteSuccessMessage("Video metadata saved.", restoreMessage))
+            WriteResult(
+                success = true,
+                message = buildWriteSuccessMessage("Video metadata saved.", restoreMessage),
+                updatedLastModified = buildSingleTarget(context, target.uri).lastModified,
+                lastModifiedPreserved = if (preserveLastModified && originalLastModified != null) {
+                    restoreMessage == null
+                } else {
+                    null
+                },
+            )
         } catch (error: IOException) {
             WriteResult(false, error.message ?: "Saving video metadata failed.")
         } catch (error: SecurityException) {
@@ -404,6 +424,69 @@ class AndroidMetadataWriter(private val context: Context) : MetadataWriter {
             sourceTemp.delete()
             outputTemp.delete()
         }
+    }
+
+    private fun writeImageExif(target: MediaTarget, draft: EditableMetadataDraft) {
+        if (target.uri.scheme == ContentResolver.SCHEME_FILE) {
+            val exif = ExifInterface(requireFilePath(target.uri))
+            exif.setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, normalizedOrNull(draft.dateTimeOriginal))
+            exif.setAttribute(ExifInterface.TAG_DATETIME_DIGITIZED, normalizedOrNull(draft.dateTimeDigitized))
+            exif.setAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION, normalizedOrNull(draft.imageDescription))
+            exif.setAttribute(ExifInterface.TAG_ARTIST, normalizedOrNull(draft.artist))
+            exif.setAttribute(ExifInterface.TAG_COPYRIGHT, normalizedOrNull(draft.copyright))
+            exif.setAttribute(ExifInterface.TAG_USER_COMMENT, normalizedOrNull(draft.userComment))
+            exif.saveAttributes()
+            return
+        }
+
+        resolver.openFileDescriptor(target.uri, "rw")?.use { parcelFileDescriptor ->
+            val exif = ExifInterface(parcelFileDescriptor.fileDescriptor)
+            exif.setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, normalizedOrNull(draft.dateTimeOriginal))
+            exif.setAttribute(ExifInterface.TAG_DATETIME_DIGITIZED, normalizedOrNull(draft.dateTimeDigitized))
+            exif.setAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION, normalizedOrNull(draft.imageDescription))
+            exif.setAttribute(ExifInterface.TAG_ARTIST, normalizedOrNull(draft.artist))
+            exif.setAttribute(ExifInterface.TAG_COPYRIGHT, normalizedOrNull(draft.copyright))
+            exif.setAttribute(ExifInterface.TAG_USER_COMMENT, normalizedOrNull(draft.userComment))
+            exif.saveAttributes()
+        } ?: throw IOException("The selected file could not be opened for writing.")
+    }
+
+    private fun writeVideoBytes(target: MediaTarget, outputTemp: File) {
+        if (target.uri.scheme == ContentResolver.SCHEME_FILE) {
+            FileOutputStream(File(requireFilePath(target.uri))).channel.use { destination ->
+                destination.truncate(0)
+                destination.position(0)
+                FileInputStream(outputTemp).channel.use { source ->
+                    var copied = 0L
+                    val size = source.size()
+                    while (copied < size) {
+                        copied += source.transferTo(copied, size - copied, destination)
+                    }
+                }
+                destination.force(true)
+            }
+            return
+        }
+
+        resolver.openFileDescriptor(target.uri, "rw")?.use { parcelFileDescriptor ->
+            FileOutputStream(parcelFileDescriptor.fileDescriptor).channel.use { destination ->
+                destination.truncate(0)
+                destination.position(0)
+                FileInputStream(outputTemp).channel.use { source ->
+                    var copied = 0L
+                    val size = source.size()
+                    while (copied < size) {
+                        copied += source.transferTo(copied, size - copied, destination)
+                    }
+                }
+                destination.force(true)
+            }
+        } ?: throw IOException("The selected video could not be opened for writing.")
+    }
+
+    private fun openInputStream(uri: Uri) = when (uri.scheme) {
+        ContentResolver.SCHEME_FILE -> FileInputStream(File(requireFilePath(uri)))
+        else -> resolver.openInputStream(uri)
     }
 
     private fun restoreLastModified(target: MediaTarget, originalLastModified: Long?): String? {
@@ -455,22 +538,23 @@ class AndroidMetadataWriter(private val context: Context) : MetadataWriter {
 class AndroidFolderTreeScanner(private val context: Context) : FolderTreeScanner {
     override suspend fun scan(folder: FolderSelection, config: ToolRunConfig): List<MediaTarget> =
         withContext(Dispatchers.IO) {
-            val root = DocumentFile.fromTreeUri(context, folder.uri) ?: return@withContext emptyList()
+            val root = folder.uri.toDirectFileOrNull() ?: return@withContext emptyList()
+            if (!root.exists() || !root.isDirectory) return@withContext emptyList()
             val results = mutableListOf<MediaTarget>()
             collectFiles(root, config, results)
             return@withContext results.sortedBy { it.displayName.lowercase(Locale.US) }
         }
 
     private fun collectFiles(
-        current: DocumentFile,
+        current: File,
         config: ToolRunConfig,
         results: MutableList<MediaTarget>,
     ) {
-        current.listFiles().forEach { file ->
+        current.listFiles()?.forEach { file ->
             when {
                 file.isDirectory && config.recursive -> collectFiles(file, config, results)
                 file.isFile -> {
-                    val target = buildTreeTarget(context, file)
+                    val target = buildTreeTarget(file)
                     if (target.matches(config)) {
                         results += target
                     }
@@ -638,12 +722,17 @@ class SyncCaptureDateToolOperation(
     }
 
     private fun readCurrentExifDate(target: MediaTarget): String? {
-        resolver.openInputStream(target.uri)?.use { inputStream ->
+        openInputStream(target.uri)?.use { inputStream ->
             val exif = ExifInterface(inputStream)
             return exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
                 ?: exif.getAttribute(ExifInterface.TAG_DATETIME_DIGITIZED)
         }
         return null
+    }
+
+    private fun openInputStream(uri: Uri) = when (uri.scheme) {
+        ContentResolver.SCHEME_FILE -> FileInputStream(File(requireFilePath(uri)))
+        else -> resolver.openInputStream(uri)
     }
 }
 
@@ -659,6 +748,7 @@ private fun ToolPreviewRow.afterApply(writeResult: WriteResult): ToolPreviewRow 
     return if (writeResult.success) {
         copy(
             currentValue = proposedValue,
+            lastModifiedValue = writeResult.updatedLastModified?.let(ExifDateTimeFormatter::formatEpochMillis) ?: lastModifiedValue,
             proposedValue = null,
             status = ToolPreviewStatus.NO_CHANGE,
             message = writeResult.message,
@@ -680,6 +770,9 @@ private fun buildWriteSuccessMessage(baseMessage: String, restoreMessage: String
 }
 
 fun buildSingleTarget(context: Context, uri: Uri): MediaTarget {
+    uri.toDirectFileOrNull()?.let { file ->
+        return buildFileTarget(file)
+    }
     val documentFile = DocumentFile.fromSingleUri(context, uri)
     return buildTarget(
         uri = uri,
@@ -691,11 +784,15 @@ fun buildSingleTarget(context: Context, uri: Uri): MediaTarget {
     )
 }
 
-private fun buildTreeTarget(context: Context, file: DocumentFile): MediaTarget {
+private fun buildTreeTarget(file: File): MediaTarget {
+    return buildFileTarget(file)
+}
+
+private fun buildFileTarget(file: File): MediaTarget {
     return buildTarget(
-        uri = file.uri,
-        displayName = file.name ?: file.uri.lastPathSegment.orEmpty(),
-        mimeType = file.type ?: context.contentResolver.getType(file.uri),
+        uri = Uri.fromFile(file),
+        displayName = file.name,
+        mimeType = guessMimeType(file.name),
         lastModified = file.lastModified().takeIf { it > 0L },
         sizeBytes = file.length().takeIf { it >= 0L },
         canWrite = file.canWrite(),
@@ -710,20 +807,21 @@ private fun buildTarget(
     sizeBytes: Long?,
     canWrite: Boolean,
 ): MediaTarget {
-    val mediaKind = detectMediaKind(mimeType, displayName)
+    val resolvedMimeType = mimeType ?: guessMimeType(displayName)
+    val mediaKind = detectMediaKind(resolvedMimeType, displayName)
     val extension = displayName.substringAfterLast('.', missingDelimiterValue = "").lowercase(Locale.US)
     return MediaTarget(
         uri = uri,
         displayName = displayName,
-        mimeType = mimeType,
+        mimeType = resolvedMimeType,
         mediaKind = mediaKind,
         lastModified = lastModified,
         sizeBytes = sizeBytes,
         canWrite = canWrite,
         isWriteSupportedImage = mediaKind == MediaKind.IMAGE &&
-            (mimeType in writableMimeTypes || extension in writableExtensions),
+            (resolvedMimeType in writableMimeTypes || extension in writableExtensions),
         isWriteSupportedVideo = mediaKind == MediaKind.VIDEO &&
-            (mimeType in writableVideoMimeTypes || extension in writableVideoExtensions),
+            (resolvedMimeType in writableVideoMimeTypes || extension in writableVideoExtensions),
     )
 }
 
@@ -738,6 +836,19 @@ private fun detectMediaKind(mimeType: String?, displayName: String): MediaKind {
         else -> MediaKind.OTHER
     }
 }
+
+private fun Uri.toDirectFileOrNull(): File? {
+    if (scheme != ContentResolver.SCHEME_FILE) return null
+    val path = path ?: return null
+    return File(path)
+}
+
+private fun requireFilePath(uri: Uri): String {
+    return uri.path ?: throw IOException("The selected file path is unavailable.")
+}
+
+private fun guessMimeType(displayName: String): String? =
+    URLConnection.guessContentTypeFromName(displayName)
 
 private fun summarize(rows: List<ToolPreviewRow>): ToolRunSummary {
     return ToolRunSummary(
@@ -782,6 +893,100 @@ private fun formatImageDimensions(exif: ExifInterface): String? {
         .takeIf { it > 0 }
         ?: exif.getAttributeInt(ExifInterface.TAG_PIXEL_Y_DIMENSION, 0).takeIf { it > 0 }
     return if (width != null && height != null) "${width} x ${height}" else null
+}
+
+private fun extractXmpDateCreated(target: MediaTarget, imageBytes: ByteArray): String? {
+    if (!isPng(target, imageBytes)) return null
+    val xmpXml = extractPngXmpXml(imageBytes) ?: return null
+    val match = Regex("<photoshop:DateCreated>([^<]+)</photoshop:DateCreated>")
+        .find(xmpXml)
+        ?.groupValues
+        ?.getOrNull(1)
+        ?.trim()
+        ?: return null
+    return normalizeMetadataDate(match) ?: match
+}
+
+private fun isPng(target: MediaTarget, imageBytes: ByteArray): Boolean {
+    if (target.mimeType.equals("image/png", ignoreCase = true)) return true
+    val signature = byteArrayOf(
+        0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+    )
+    return imageBytes.size >= signature.size && imageBytes.copyOfRange(0, signature.size).contentEquals(signature)
+}
+
+private fun extractPngXmpXml(imageBytes: ByteArray): String? {
+    var offset = 8
+    while (offset + 8 <= imageBytes.size) {
+        val chunkLength = readIntBigEndian(imageBytes, offset)
+        val chunkStart = offset + 8
+        val chunkEnd = chunkStart + chunkLength
+        if (chunkLength < 0 || chunkEnd + 4 > imageBytes.size) return null
+        val chunkType = imageBytes.copyOfRange(offset + 4, offset + 8).toString(Charsets.US_ASCII)
+        if (chunkType == "iTXt") {
+            val xmpXml = parsePngInternationalTextChunk(imageBytes.copyOfRange(chunkStart, chunkEnd))
+            if (xmpXml != null) return xmpXml
+        }
+        if (chunkType == "IEND") break
+        offset = chunkEnd + 4
+    }
+    return null
+}
+
+private fun parsePngInternationalTextChunk(chunkData: ByteArray): String? {
+    var cursor = 0
+    val keywordEnd = findByte(chunkData, 0.toByte(), cursor)
+    if (keywordEnd == -1) return null
+    val keyword = chunkData.copyOfRange(cursor, keywordEnd).toString(Charsets.UTF_8)
+    cursor = keywordEnd + 1
+    if (cursor + 2 > chunkData.size) return null
+    val compressed = chunkData[cursor].toInt() == 1
+    cursor += 2
+    val languageEnd = findByte(chunkData, 0.toByte(), cursor)
+    if (languageEnd == -1) return null
+    cursor = languageEnd + 1
+    val translatedKeywordEnd = findByte(chunkData, 0.toByte(), cursor)
+    if (translatedKeywordEnd == -1) return null
+    cursor = translatedKeywordEnd + 1
+    val textBytes = chunkData.copyOfRange(cursor, chunkData.size)
+    val text = if (compressed) {
+        InflaterInputStream(ByteArrayInputStream(textBytes)).use { input ->
+            input.readBytes().toString(Charsets.UTF_8)
+        }
+    } else {
+        textBytes.toString(Charsets.UTF_8)
+    }
+    return if (keyword == "XML:com.adobe.xmp") text else null
+}
+
+private fun normalizeMetadataDate(value: String): String? {
+    return try {
+        ExifDateTimeFormatter.format(OffsetDateTime.parse(value).toLocalDateTime())
+    } catch (_: DateTimeParseException) {
+        try {
+            ExifDateTimeFormatter.format(LocalDateTime.parse(value))
+        } catch (_: DateTimeParseException) {
+            try {
+                ExifDateTimeFormatter.format(LocalDate.parse(value).atStartOfDay())
+            } catch (_: DateTimeParseException) {
+                null
+            }
+        }
+    }
+}
+
+private fun readIntBigEndian(bytes: ByteArray, offset: Int): Int {
+    return ((bytes[offset].toInt() and 0xFF) shl 24) or
+        ((bytes[offset + 1].toInt() and 0xFF) shl 16) or
+        ((bytes[offset + 2].toInt() and 0xFF) shl 8) or
+        (bytes[offset + 3].toInt() and 0xFF)
+}
+
+private fun findByte(bytes: ByteArray, target: Byte, startOffset: Int): Int {
+    for (index in startOffset until bytes.size) {
+        if (bytes[index] == target) return index
+    }
+    return -1
 }
 
 private fun normalizedOrNull(value: String): String? = value.trim().ifBlank { null }

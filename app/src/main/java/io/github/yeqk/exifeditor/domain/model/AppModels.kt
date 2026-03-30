@@ -80,6 +80,8 @@ data class MetadataReadResult(
 data class WriteResult(
     val success: Boolean,
     val message: String,
+    val updatedLastModified: Long? = null,
+    val lastModifiedPreserved: Boolean? = null,
 )
 
 enum class ToolKind {

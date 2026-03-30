@@ -3,6 +3,8 @@ package io.github.yeqk.exifeditor.ui
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Environment
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -69,6 +71,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -90,6 +93,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.compose.AsyncImage
 import io.github.yeqk.exifeditor.domain.model.AppTab
 import io.github.yeqk.exifeditor.domain.model.EditableMetadataDraft
@@ -118,6 +124,7 @@ import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.io.File
 import java.util.Locale
 
 private val screenContentPadding = PaddingValues(
@@ -136,6 +143,11 @@ private enum class PreviewResultsFilter(val label: String) {
     UNSUPPORTED("Unsupported"),
 }
 
+private enum class FileBrowserMode {
+    FILE,
+    DIRECTORY,
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EXIFEditorApp(
@@ -147,34 +159,34 @@ fun EXIFEditorApp(
     onAppPaletteChange: (AppPalette) -> Unit,
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val snackbarHostState = remember { SnackbarHostState() }
     var currentTab by rememberSaveable { mutableStateOf(AppTab.INSPECT) }
     var showOverflow by remember { mutableStateOf(false) }
     var showAboutDialog by remember { mutableStateOf(false) }
     var showCustomizationDialog by remember { mutableStateOf(false) }
+    var hasDirectFileAccess by remember { mutableStateOf(hasManageAllFilesAccess()) }
+    var fileBrowserMode by remember { mutableStateOf<FileBrowserMode?>(null) }
 
     val inspectState = inspectEditViewModel.uiState
     val selectedTool = toolsViewModel.selectedTool
 
-    val documentPicker = rememberLauncherForActivityResult(
+    val manageAllFilesAccessLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
-    ) { result ->
-        val intent = result.data ?: return@rememberLauncherForActivityResult
-        val uri = intent.data ?: return@rememberLauncherForActivityResult
-        persistUriPermission(context, uri, intent.flags)
-        inspectEditViewModel.openTarget(uri)
+    ) {
+        hasDirectFileAccess = hasManageAllFilesAccess()
     }
 
-    val treePicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult(),
-    ) { result ->
-        val intent = result.data ?: return@rememberLauncherForActivityResult
-        val uri = intent.data ?: return@rememberLauncherForActivityResult
-        persistUriPermission(context, uri, intent.flags)
-        toolsViewModel.setFolder(
-            uri = uri,
-            label = buildFolderLabel(context, uri),
-        )
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasDirectFileAccess = hasManageAllFilesAccess()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
     }
 
     LaunchedEffect(inspectEditViewModel.message) {
@@ -265,7 +277,13 @@ fun EXIFEditorApp(
                 AppTab.INSPECT -> InspectEditScreen(
                     modifier = Modifier.padding(innerPadding),
                     uiState = inspectState,
-                    onOpenDocument = { documentPicker.launch(createOpenDocumentIntent()) },
+                    onOpenDocument = {
+                        if (hasDirectFileAccess) {
+                            fileBrowserMode = FileBrowserMode.FILE
+                        } else {
+                            manageAllFilesAccessLauncher.launch(createManageAllFilesAccessIntent(context))
+                        }
+                    },
                     onEnterEditMode = inspectEditViewModel::enterEditMode,
                     onExitEditMode = inspectEditViewModel::requestExitEditMode,
                     onResetDraft = inspectEditViewModel::resetDraft,
@@ -278,7 +296,17 @@ fun EXIFEditorApp(
                 AppTab.TOOLS -> ToolsScreen(
                     modifier = Modifier.padding(innerPadding),
                     toolsViewModel = toolsViewModel,
-                    onChooseFolder = { treePicker.launch(createOpenTreeIntent()) },
+                    hasDirectFileAccess = hasDirectFileAccess,
+                    onChooseFolder = {
+                        if (hasDirectFileAccess) {
+                            fileBrowserMode = FileBrowserMode.DIRECTORY
+                        } else {
+                            manageAllFilesAccessLauncher.launch(createManageAllFilesAccessIntent(context))
+                        }
+                    },
+                    onRequestDirectFileAccess = {
+                        manageAllFilesAccessLauncher.launch(createManageAllFilesAccessIntent(context))
+                    },
                 )
             }
         }
@@ -287,6 +315,33 @@ fun EXIFEditorApp(
             currentTab = currentTab,
             onSelectTab = { currentTab = it },
             modifier = Modifier.align(Alignment.BottomCenter),
+        )
+    }
+
+    fileBrowserMode?.let { mode ->
+        FileSystemPickerDialog(
+            mode = mode,
+            initialDirectory = when (mode) {
+                FileBrowserMode.FILE -> defaultFileBrowserDirectory()
+                FileBrowserMode.DIRECTORY -> toolsViewModel.dateSyncState.folderSelection
+                    ?.uri
+                    ?.path
+                    ?.let(::File)
+                    ?.takeIf { it.exists() && it.isDirectory }
+                    ?: defaultFileBrowserDirectory()
+            },
+            onDismiss = { fileBrowserMode = null },
+            onFileSelected = { file ->
+                fileBrowserMode = null
+                inspectEditViewModel.openTarget(Uri.fromFile(file))
+            },
+            onDirectorySelected = { directory ->
+                fileBrowserMode = null
+                toolsViewModel.setFolder(
+                    uri = Uri.fromFile(directory),
+                    label = buildFolderLabel(directory),
+                )
+            },
         )
     }
 
@@ -1409,7 +1464,9 @@ private fun StatCell(
 private fun ToolsScreen(
     modifier: Modifier = Modifier,
     toolsViewModel: ToolsViewModel,
+    hasDirectFileAccess: Boolean,
     onChooseFolder: () -> Unit,
+    onRequestDirectFileAccess: () -> Unit,
 ) {
     val selectedToolId = toolsViewModel.selectedTool?.id
     val dateSyncState = toolsViewModel.dateSyncState
@@ -1446,7 +1503,9 @@ private fun ToolsScreen(
         DateSyncToolScreen(
             modifier = modifier,
             state = dateSyncState,
+            hasDirectFileAccess = hasDirectFileAccess,
             onChooseFolder = onChooseFolder,
+            onRequestDirectFileAccess = onRequestDirectFileAccess,
             onRecursiveChanged = toolsViewModel::setRecursive,
             onPreserveLastModifiedChanged = toolsViewModel::setPreserveLastModified,
             onRunDryRun = toolsViewModel::runDryRun,
@@ -1517,7 +1576,9 @@ private fun ToolsHubScreen(
 private fun DateSyncToolScreen(
     modifier: Modifier,
     state: DateSyncToolUiState,
+    hasDirectFileAccess: Boolean,
     onChooseFolder: () -> Unit,
+    onRequestDirectFileAccess: () -> Unit,
     onRecursiveChanged: (Boolean) -> Unit,
     onPreserveLastModifiedChanged: (Boolean) -> Unit,
     onRunDryRun: () -> Unit,
@@ -1553,7 +1614,9 @@ private fun DateSyncToolScreen(
         item {
             FolderSelectionCard(
                 folderSelection = state.folderSelection,
+                hasDirectFileAccess = hasDirectFileAccess,
                 onChooseFolder = onChooseFolder,
+                onRequestDirectFileAccess = onRequestDirectFileAccess,
                 recursive = state.config.recursive,
                 onRecursiveChanged = onRecursiveChanged,
             )
@@ -1595,7 +1658,9 @@ private fun DateSyncToolScreen(
 @Composable
 private fun FolderSelectionCard(
     folderSelection: FolderSelection?,
+    hasDirectFileAccess: Boolean,
     onChooseFolder: () -> Unit,
+    onRequestDirectFileAccess: () -> Unit,
     recursive: Boolean,
     onRecursiveChanged: (Boolean) -> Unit,
 ) {
@@ -1613,6 +1678,34 @@ private fun FolderSelectionCard(
                 text = folderSelection?.label ?: "No folder selected yet.",
                 style = MaterialTheme.typography.bodyLarge,
             )
+            if (!hasDirectFileAccess) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "Direct file access is required",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                        Text(
+                            text = "This internal build scans real filesystem folders. Grant all-files access before choosing a folder.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                        OutlinedButton(onClick = onRequestDirectFileAccess) {
+                            Text("Grant all-files access")
+                        }
+                    }
+                }
+            }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1620,6 +1713,7 @@ private fun FolderSelectionCard(
                 Switch(
                     checked = recursive,
                     onCheckedChange = onRecursiveChanged,
+                    enabled = hasDirectFileAccess,
                 )
                 Column {
                     Text("Recursive scan")
@@ -1630,8 +1724,11 @@ private fun FolderSelectionCard(
                     )
                 }
             }
-            Button(onClick = onChooseFolder) {
-                Text("Choose folder")
+            Button(
+                onClick = onChooseFolder,
+                enabled = hasDirectFileAccess,
+            ) {
+                Text("Browse folders")
             }
         }
     }
@@ -1996,6 +2093,17 @@ private fun PreviewRowCard(
                     "Unavailable"
                 },
             )
+            row.previewSupportMessage()?.let { message ->
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (row.status == ToolPreviewStatus.ERROR) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+            }
         }
     }
 }
@@ -2015,6 +2123,18 @@ private fun ToolPreviewRow.matchesPreviewFilter(filter: PreviewResultsFilter): B
         PreviewResultsFilter.WILL_CHANGE -> status == ToolPreviewStatus.WILL_CHANGE
         PreviewResultsFilter.NO_CHANGE -> status == ToolPreviewStatus.NO_CHANGE
         PreviewResultsFilter.UNSUPPORTED -> status == ToolPreviewStatus.UNSUPPORTED
+    }
+}
+
+private fun ToolPreviewRow.previewSupportMessage(): String? {
+    val text = message?.trim().orEmpty()
+    if (text.isBlank()) return null
+    return when {
+        status == ToolPreviewStatus.ERROR -> text
+        status == ToolPreviewStatus.UNSUPPORTED -> text
+        text.contains("could not be preserved", ignoreCase = true) -> text
+        text.contains("could not be restored", ignoreCase = true) -> text
+        else -> null
     }
 }
 
@@ -2079,38 +2199,222 @@ private fun MetadataInspectorRow(
     }
 }
 
-private fun createOpenDocumentIntent(): Intent {
-    return Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-        addCategory(Intent.CATEGORY_OPENABLE)
-        type = "*/*"
-        putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/*", "video/*"))
-        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-        addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun FileSystemPickerDialog(
+    mode: FileBrowserMode,
+    initialDirectory: File,
+    onDismiss: () -> Unit,
+    onFileSelected: (File) -> Unit,
+    onDirectorySelected: (File) -> Unit,
+) {
+    var currentPath by rememberSaveable { mutableStateOf(initialDirectory.absolutePath) }
+    val currentDirectory = remember(currentPath) {
+        File(currentPath).takeIf { it.exists() && it.isDirectory } ?: defaultFileBrowserDirectory()
+    }
+    val directories = remember(currentDirectory) {
+        currentDirectory.listFiles()
+            ?.filter { it.isDirectory && it.canRead() }
+            ?.sortedBy { it.name.lowercase(Locale.getDefault()) }
+            .orEmpty()
+    }
+    val files = remember(currentDirectory, mode) {
+        if (mode != FileBrowserMode.FILE) {
+            emptyList()
+        } else {
+            currentDirectory.listFiles()
+                ?.filter { it.isFile && supportsMediaPreview(it) }
+                ?.sortedBy { it.name.lowercase(Locale.getDefault()) }
+                .orEmpty()
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(modifier = Modifier.fillMaxSize()) {
+            Scaffold(
+                topBar = {
+                    TopAppBar(
+                        title = {
+                            Text(
+                                if (mode == FileBrowserMode.FILE) {
+                                    "Open image or video"
+                                } else {
+                                    "Choose folder"
+                                },
+                            )
+                        },
+                        navigationIcon = {
+                            IconButton(onClick = onDismiss) {
+                                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Close browser")
+                            }
+                        },
+                        actions = {
+                            if (mode == FileBrowserMode.DIRECTORY) {
+                                TextButton(onClick = { onDirectorySelected(currentDirectory) }) {
+                                    Text("Select")
+                                }
+                            }
+                        },
+                    )
+                },
+            ) { innerPadding ->
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding),
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    item {
+                        ElevatedCard {
+                            Column(
+                                modifier = Modifier.padding(18.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = "Current location",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    text = currentDirectory.absolutePath,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                                currentDirectory.parentFile
+                                    ?.takeIf { it.exists() && it.canRead() }
+                                    ?.let { parent ->
+                                        OutlinedButton(onClick = { currentPath = parent.absolutePath }) {
+                                            Text("Go to parent folder")
+                                        }
+                                    }
+                            }
+                        }
+                    }
+                    if (directories.isEmpty() && files.isEmpty()) {
+                        item {
+                            ElevatedCard {
+                                Column(
+                                    modifier = Modifier.padding(18.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = "Nothing to show here",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        text = if (mode == FileBrowserMode.FILE) {
+                                            "This folder has no supported image or video files."
+                                        } else {
+                                            "This folder has no readable subfolders."
+                                        },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    items(directories, key = { it.absolutePath }) { directory ->
+                        BrowserEntryCard(
+                            title = directory.name.ifBlank { directory.absolutePath },
+                            subtitle = "Folder",
+                            icon = Icons.Outlined.FolderOpen,
+                            onClick = { currentPath = directory.absolutePath },
+                        )
+                    }
+                    if (mode == FileBrowserMode.FILE) {
+                        items(files, key = { it.absolutePath }) { file ->
+                            BrowserEntryCard(
+                                title = file.name,
+                                subtitle = formatSize(file.length()),
+                                icon = when {
+                                    looksLikeVideo(file.name) -> Icons.Outlined.Movie
+                                    else -> Icons.Outlined.Image
+                                },
+                                onClick = { onFileSelected(file) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
-private fun createOpenTreeIntent(): Intent {
-    return Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
-        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-        addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
-        addFlags(Intent.FLAG_GRANT_PREFIX_URI_PERMISSION)
+@Composable
+private fun BrowserEntryCard(
+    title: String,
+    subtitle: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onClick: () -> Unit,
+) {
+    ElevatedCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(18.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
     }
 }
 
-private fun persistUriPermission(context: Context, uri: Uri, flags: Int) {
-    val persistableFlags = flags and
-        (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-    if (persistableFlags == 0) return
-    runCatching {
-        context.contentResolver.takePersistableUriPermission(uri, persistableFlags)
+private fun hasManageAllFilesAccess(): Boolean = Environment.isExternalStorageManager()
+
+private fun createManageAllFilesAccessIntent(context: Context): Intent {
+    return Intent(
+        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+        Uri.parse("package:${context.packageName}"),
+    ).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
 }
 
-private fun buildFolderLabel(context: Context, uri: Uri): String {
-    val documentName = androidx.documentfile.provider.DocumentFile.fromTreeUri(context, uri)?.name
-    return documentName ?: uri.lastPathSegment ?: "Selected folder"
+private fun defaultFileBrowserDirectory(): File {
+    val root = Environment.getExternalStorageDirectory()
+    val pictures = File(root, "Pictures")
+    val downloads = File(root, "Download")
+    return when {
+        pictures.exists() && pictures.isDirectory -> pictures
+        downloads.exists() && downloads.isDirectory -> downloads
+        else -> root
+    }
+}
+
+private fun buildFolderLabel(directory: File): String = directory.absolutePath
+
+private fun supportsMediaPreview(file: File): Boolean {
+    return looksLikeImage(file.name) || looksLikeVideo(file.name)
+}
+
+private fun looksLikeImage(name: String): Boolean {
+    return name.substringAfterLast('.', "").lowercase(Locale.getDefault()) in
+        setOf("jpg", "jpeg", "png", "webp", "gif", "heic", "heif", "avif", "dng")
+}
+
+private fun looksLikeVideo(name: String): Boolean {
+    return name.substringAfterLast('.', "").lowercase(Locale.getDefault()) in
+        setOf("mp4", "mov", "m4v", "3gp", "3g2", "mkv", "webm", "avi")
 }
 
 private fun buildPreviewFileFacts(result: MetadataReadResult): String {
