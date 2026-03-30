@@ -20,7 +20,7 @@ import kotlinx.coroutines.launch
 
 data class DateSyncToolUiState(
     val folderSelection: FolderSelection? = null,
-    val config: ToolRunConfig = ToolRunConfig(),
+    val config: ToolRunConfig = ToolRunConfig(includeImages = true, includeVideos = false),
     val isRunning: Boolean = false,
     val summary: ToolRunSummary? = null,
     val rows: List<ToolPreviewRow> = emptyList(),
@@ -72,18 +72,6 @@ class ToolsViewModel(
         ).withoutPreview()
     }
 
-    fun setIncludeImages(value: Boolean) {
-        dateSyncState = dateSyncState.copy(
-            config = dateSyncState.config.copy(includeImages = value),
-        ).withoutPreview()
-    }
-
-    fun setIncludeVideos(value: Boolean) {
-        dateSyncState = dateSyncState.copy(
-            config = dateSyncState.config.copy(includeVideos = value),
-        ).withoutPreview()
-    }
-
     fun setPreserveLastModified(value: Boolean) {
         dateSyncState = dateSyncState.copy(
             config = dateSyncState.config.copy(preserveLastModified = value),
@@ -96,11 +84,6 @@ class ToolsViewModel(
             message = "Choose a folder before running a dry run."
             return
         }
-        if (!dateSyncState.config.includeImages && !dateSyncState.config.includeVideos) {
-            message = "Enable at least one media type before scanning."
-            return
-        }
-
         dateSyncState = dateSyncState.copy(isRunning = true, showApplyConfirmation = false)
         viewModelScope.launch {
             runCatching {

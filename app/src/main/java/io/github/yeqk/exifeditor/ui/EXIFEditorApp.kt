@@ -1434,8 +1434,6 @@ private fun ToolsScreen(
             state = dateSyncState,
             onChooseFolder = onChooseFolder,
             onRecursiveChanged = toolsViewModel::setRecursive,
-            onIncludeImagesChanged = toolsViewModel::setIncludeImages,
-            onIncludeVideosChanged = toolsViewModel::setIncludeVideos,
             onPreserveLastModifiedChanged = toolsViewModel::setPreserveLastModified,
             onRunDryRun = toolsViewModel::runDryRun,
             onApplyRequested = toolsViewModel::requestApply,
@@ -1507,8 +1505,6 @@ private fun DateSyncToolScreen(
     state: DateSyncToolUiState,
     onChooseFolder: () -> Unit,
     onRecursiveChanged: (Boolean) -> Unit,
-    onIncludeImagesChanged: (Boolean) -> Unit,
-    onIncludeVideosChanged: (Boolean) -> Unit,
     onPreserveLastModifiedChanged: (Boolean) -> Unit,
     onRunDryRun: () -> Unit,
     onApplyRequested: () -> Unit,
@@ -1543,14 +1539,6 @@ private fun DateSyncToolScreen(
                 onChooseFolder = onChooseFolder,
                 recursive = state.config.recursive,
                 onRecursiveChanged = onRecursiveChanged,
-            )
-        }
-        item {
-            FiltersCard(
-                includeImages = state.config.includeImages,
-                includeVideos = state.config.includeVideos,
-                onIncludeImagesChanged = onIncludeImagesChanged,
-                onIncludeVideosChanged = onIncludeVideosChanged,
             )
         }
         item {
@@ -1614,47 +1602,6 @@ private fun FolderSelectionCard(
             }
             Button(onClick = onChooseFolder) {
                 Text("Choose folder")
-            }
-        }
-    }
-}
-
-@Composable
-private fun FiltersCard(
-    includeImages: Boolean,
-    includeVideos: Boolean,
-    onIncludeImagesChanged: (Boolean) -> Unit,
-    onIncludeVideosChanged: (Boolean) -> Unit,
-) {
-    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text(
-                text = "Media filters",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Checkbox(
-                    checked = includeImages,
-                    onCheckedChange = onIncludeImagesChanged,
-                )
-                Text("Images")
-            }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Checkbox(
-                    checked = includeVideos,
-                    onCheckedChange = onIncludeVideosChanged,
-                )
-                Text("Videos")
             }
         }
     }
