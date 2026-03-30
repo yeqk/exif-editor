@@ -8,6 +8,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -45,6 +47,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -70,6 +73,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -124,6 +128,13 @@ private val screenContentPadding = PaddingValues(
 )
 private val bottomBarShape = CircleShape
 private val snackbarBottomOffset = 104.dp
+
+private enum class PreviewResultsFilter(val label: String) {
+    ALL("All"),
+    WILL_CHANGE("Will change"),
+    NO_CHANGE("Will not change"),
+    UNSUPPORTED("Unsupported"),
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -1818,6 +1829,18 @@ private fun PreviewResultsDialog(
     rows: List<ToolPreviewRow>,
     onDismiss: () -> Unit,
 ) {
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var activeFilter by rememberSaveable { mutableStateOf(PreviewResultsFilter.ALL) }
+    var previewImageTarget by remember { mutableStateOf<MediaTarget?>(null) }
+    val filteredRows by remember(rows, searchQuery, activeFilter) {
+        derivedStateOf {
+            rows.filter { row ->
+                row.matchesPreviewFilter(activeFilter) &&
+                    row.target.displayName.contains(searchQuery.trim(), ignoreCase = true)
+            }
+        }
+    }
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -1845,17 +1868,107 @@ private fun PreviewResultsDialog(
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    items(rows, key = { it.target.uri.toString() }) { row ->
-                        PreviewRowCard(row)
+                    item {
+                        PreviewResultsControls(
+                            searchQuery = searchQuery,
+                            onSearchQueryChange = { searchQuery = it },
+                            activeFilter = activeFilter,
+                            onFilterSelected = { activeFilter = it },
+                            visibleCount = filteredRows.size,
+                            totalCount = rows.size,
+                        )
+                    }
+                    if (filteredRows.isEmpty()) {
+                        item {
+                            ElevatedCard {
+                                Column(
+                                    modifier = Modifier.padding(18.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = "No matching images",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        text = "Try a different search or filter to see more preview results.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        items(filteredRows, key = { it.target.uri.toString() }) { row ->
+                            PreviewRowCard(
+                                row = row,
+                                onPreviewImage = { previewImageTarget = row.target },
+                            )
+                        }
                     }
                 }
             }
         }
     }
+
+    previewImageTarget?.let { target ->
+        if (target.mediaKind == MediaKind.IMAGE) {
+            ImagePreviewDialog(
+                imageUri = target.uri,
+                title = target.displayName,
+                onDismiss = { previewImageTarget = null },
+            )
+        }
+    }
 }
 
 @Composable
-private fun PreviewRowCard(row: ToolPreviewRow) {
+private fun PreviewResultsControls(
+    searchQuery: String,
+    onSearchQueryChange: (String) -> Unit,
+    activeFilter: PreviewResultsFilter,
+    onFilterSelected: (PreviewResultsFilter) -> Unit,
+    visibleCount: Int,
+    totalCount: Int,
+) {
+    ElevatedCard {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = onSearchQueryChange,
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Search by image name") },
+                singleLine = true,
+            )
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                PreviewResultsFilter.entries.forEach { filter ->
+                    FilterChip(
+                        selected = activeFilter == filter,
+                        onClick = { onFilterSelected(filter) },
+                        label = { Text(filter.label) },
+                    )
+                }
+            }
+            Text(
+                text = "$visibleCount of $totalCount result(s)",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PreviewRowCard(
+    row: ToolPreviewRow,
+    onPreviewImage: () -> Unit,
+) {
     ElevatedCard {
         Column(
             modifier = Modifier.padding(18.dp),
@@ -1865,8 +1978,13 @@ private fun PreviewRowCard(row: ToolPreviewRow) {
                 text = row.target.displayName,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.clickable(
+                    enabled = row.target.mediaKind == MediaKind.IMAGE,
+                    onClick = onPreviewImage,
+                ),
             )
             PreviewValueLine("Current capture date", row.currentValue ?: "Unavailable")
             PreviewValueLine("Last modified", row.lastModifiedValue ?: "Unavailable")
@@ -1889,6 +2007,15 @@ private fun PreviewValueLine(label: String, value: String) {
         value = value,
         modifier = Modifier.fillMaxWidth(),
     )
+}
+
+private fun ToolPreviewRow.matchesPreviewFilter(filter: PreviewResultsFilter): Boolean {
+    return when (filter) {
+        PreviewResultsFilter.ALL -> true
+        PreviewResultsFilter.WILL_CHANGE -> status == ToolPreviewStatus.WILL_CHANGE
+        PreviewResultsFilter.NO_CHANGE -> status == ToolPreviewStatus.NO_CHANGE
+        PreviewResultsFilter.UNSUPPORTED -> status == ToolPreviewStatus.UNSUPPORTED
+    }
 }
 
 @Composable
