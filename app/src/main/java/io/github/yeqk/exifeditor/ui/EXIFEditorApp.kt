@@ -20,9 +20,11 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -1961,8 +1963,14 @@ private fun PreviewResultsDialog(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(innerPadding),
-                    contentPadding = PaddingValues(16.dp),
+                        .padding(innerPadding)
+                        .navigationBarsPadding(),
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        top = 16.dp,
+                        end = 16.dp,
+                        bottom = 24.dp,
+                    ),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     item {
@@ -2002,6 +2010,9 @@ private fun PreviewResultsDialog(
                                 onPreviewImage = { previewImageTarget = row.target },
                             )
                         }
+                    }
+                    item {
+                        Spacer(modifier = Modifier.height(72.dp))
                     }
                 }
             }
@@ -2269,7 +2280,7 @@ private fun FileSystemPickerDialog(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     item {
-                        ElevatedCard {
+                        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
                             Column(
                                 modifier = Modifier.padding(18.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -2295,7 +2306,7 @@ private fun FileSystemPickerDialog(
                     }
                     if (directories.isEmpty() && files.isEmpty()) {
                         item {
-                            ElevatedCard {
+                            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
                                 Column(
                                     modifier = Modifier.padding(18.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -2392,9 +2403,13 @@ private fun createManageAllFilesAccessIntent(context: Context): Intent {
 
 private fun defaultFileBrowserDirectory(): File {
     val root = Environment.getExternalStorageDirectory()
+    val dcimCamera = File(File(root, Environment.DIRECTORY_DCIM), "Camera")
+    val dcim = File(root, Environment.DIRECTORY_DCIM)
     val pictures = File(root, "Pictures")
     val downloads = File(root, "Download")
     return when {
+        dcimCamera.exists() && dcimCamera.isDirectory -> dcimCamera
+        dcim.exists() && dcim.isDirectory -> dcim
         pictures.exists() && pictures.isDirectory -> pictures
         downloads.exists() && downloads.isDirectory -> downloads
         else -> root
